@@ -116,9 +116,37 @@ assert len(contact_sensor_msg().readiness) == 4
         exit "$status"
     }
 
-    trap 'exit 130' SIGINT
-    trap 'exit 143' SIGTERM
-    trap cleanup EXIT
+    start_detached() {
+        local linger
+        if ! linger="$(loginctl show-user "$(id -u)" --property=Linger --value)"; then
+            echo "Unable to check user lingering for --detach" >&2
+            return 1
+        fi
+        if [ "$linger" != yes ]; then
+            echo '--detach requires user lingering. Run: loginctl enable-linger "$USER"' >&2
+            return 1
+        fi
+
+        local variable
+        local -a service_env=()
+        while IFS= read -r variable; do
+            case "$variable" in
+                PATH|LD_LIBRARY_PATH|PYTHONPATH|CMAKE_PREFIX_PATH|CLASSPATH|VIRTUAL_ENV|CONFIGPATH|\
+                AMENT_*|COLCON_*|LCM_*|MORS_*|ROS_*|RMW_*|RCL_*|RCUTILS_*|\
+                FASTDDS_*|FASTRTPS_*|CYCLONEDDS_*|\
+                DISPLAY|WAYLAND_DISPLAY|XAUTHORITY|XDG_SESSION_TYPE|QT_*|MUJOCO_*)
+                    service_env+=("--setenv=$variable")
+                    ;;
+            esac
+        done < <(compgen -e)
+
+        # Let run.sh stop its component groups before systemd reaps any survivors.
+        exec systemd-run --user --unit=mors-control.service --same-dir --collect \
+            --expand-environment=no --service-type=exec \
+            --property=KillMode=mixed --property=SuccessExitStatus=143 \
+            --property=StandardOutput=journal --property=StandardError=journal \
+            "${service_env[@]}" -- "$SCRIPT_DIR/${0##*/}" "$@"
+    }
 
 	echo "Launching WBIC Quadruped Controller..."
 
@@ -171,16 +199,24 @@ assert len(contact_sensor_msg().readiness) == 4
     export LCM_SERVO_URL="${LCM_SERVO_URL:-$lcm_fallback_url}"
 
     sim_mode=false
+    detach_enabled=false
     rviz_enabled=false
     nav_mode=false
     radiolink_enabled=true
     logging_enabled=false
     log_dir=""
     log_time=120
-    usage="Usage: $0 [--sim] [--rviz] [--nav] [--no-radiolink] [--log] [--log-dir DIR] [--log-time SEC]"
+    foreground_args=()
+    usage="Usage: $0 [--detach] [--sim] [--rviz] [--nav] [--no-radiolink] [--log] [--log-dir DIR] [--log-time SEC]"
 
     while [ $# -gt 0 ]; do
+        argument_count=1
         case "$1" in
+            --detach)
+                detach_enabled=true
+                shift
+                continue
+                ;;
             --sim)
                 sim_mode=true
                 ;;
@@ -204,7 +240,7 @@ assert len(contact_sensor_msg().readiness) == 4
                 fi
                 logging_enabled=true
                 log_dir="$2"
-                shift
+                argument_count=2
                 ;;
             --log-time)
                 if [ $# -lt 2 ] || ! [[ "$2" =~ ^[0-9]+([.][0-9]+)?$ ]] || [[ "$2" =~ ^0+([.]0+)?$ ]]; then
@@ -214,10 +250,17 @@ assert len(contact_sensor_msg().readiness) == 4
                 fi
                 logging_enabled=true
                 log_time="$2"
-                shift
+                argument_count=2
                 ;;
             -h|--help)
                 echo "$usage" >&2
+                cat >&2 <<'HELP'
+
+--detach    Run as a systemd user service that survives SSH logout.
+            Enable once with: loginctl enable-linger "$USER"
+            Stop with: systemctl --user stop mors-control
+            Logs: journalctl --user -u mors-control -f
+HELP
                 exit 0
                 ;;
             *)
@@ -226,8 +269,17 @@ assert len(contact_sensor_msg().readiness) == 4
                 exit 1
                 ;;
         esac
-        shift
+        foreground_args+=("${@:1:argument_count}")
+        shift "$argument_count"
     done
+
+    if [ "$detach_enabled" = true ]; then
+        start_detached "${foreground_args[@]}"
+    fi
+
+    trap 'exit 130' SIGINT
+    trap 'exit 143' SIGTERM
+    trap cleanup EXIT
 
     if [ "$sim_mode" = true ]; then
         height_map_builder="${SCRIPT_DIR}/HeightMapBuilder/build/height_map_builder"
