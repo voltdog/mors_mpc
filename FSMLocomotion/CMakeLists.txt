@@ -108,6 +108,14 @@ target_link_libraries(fsm_locomotion_node PRIVATE fsm_locomotion)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(benchmark_convex_mpc EXCLUDE_FROM_ALL tests/benchmark_convex_mpc.cpp)
+  target_compile_definitions(benchmark_convex_mpc PRIVATE FSM_DEFAULT_CONFIG_DIR="${config_dir}")
+  target_link_libraries(benchmark_convex_mpc PRIVATE fsm_locomotion)
+
+  add_executable(test_convex_mpc tests/test_convex_mpc.cpp)
+  target_link_libraries(test_convex_mpc PRIVATE vision_mpc)
+  add_test(NAME fsm_convex_mpc COMMAND test_convex_mpc)
+
   add_executable(test_gait_scheduler tests/test_gait_scheduler.cpp)
   target_link_libraries(test_gait_scheduler PRIVATE vision_mpc)
   add_test(NAME fsm_gait_scheduler COMMAND test_gait_scheduler)

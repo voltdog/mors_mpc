@@ -8,7 +8,7 @@ standup:
 switch_kin_sch:
   kp: 32.0
   kd: 0.55
-  max_joint_speed_rad_s: 6.0
+  max_joint_speed_rad_s: 2.0
   handoff_s: 0.14  # минимальное время передачи управления, с
   knee_threshold_rad: 0.40  # перехват, когда оба |q_knee| в паре не превышают порог, рад
   preparation_height_m: 0.210  # над средним уровнем центров стоп при любом adaptation_type, м
@@ -66,19 +66,20 @@ reference_generator:
   foot_valid_radius: 1.0    # стопа дальше этого расстояния от корпуса считается невалидной [м]
 
 swing_controller:
-  # MuJoCo, ступени 0.14 × 0.336 м, схема <<, рысь, adaptation_type=0.
-  # Уставки через bridge: vx=0.30 м/с, z=0.210 м, t_sw=0.25 с, t_st=0.425 с,
+  # MuJoCo, ступени 0.14 × 0.30 м. После подъёма в стойку выбрать << (KNEE_BACK).
+  # Bridge, рысь [0, 0.5, 0.5, 0], adaptation_type=0.
+  # vx=0.30 м/с, z=0.20 м, t_sw=0.25 с, t_st=0.425 с,
   # stride_height=0.060 м, dz_near_ground=-0.40 м/с.
-  interleave_x: [0.0, 0.0, 0.0, 0.0]
+  interleave_x: [-0.01, -0.01, -0.02, -0.02]
   # interleave_y: [0.09, 0.09, 0.09, 0.09]
   interleave_y: [0.06, 0.06, 0.06, 0.06]
   dz_near_ground: -0.4 #-0.05
-  late_search_depth_m: 0.08  # предел опускания от последнего задания SWING, м
+  late_search_depth_m: 0.18  # предел опускания от последнего задания SWING, м
   rising_proportion: 0.5   # доля времени переноса на подъём стопы
-  rising_x_proportion: 0.5  # доля пути по XY к вершине без бокового отвода [0, 1]
+  rising_x_proportion: 0.45  # доля пути по XY к вершине без бокового отвода [0, 1]
 
   # foot step planner
-  k1_fsp: 0.002 # 0.01
+  k1_fsp: -0.14  # при t_st=0.425 с коэффициент при измеренной скорости равен 0.0725 с
 
   # line hold controller
   # External world-frame lateral velocity correction before footstep/DCM generation.
@@ -105,7 +106,7 @@ swing_controller:
 
 gait_scheduler:
   start_td_detecting: 0.55
-  liftoff_timeout_s: 0.10   # от задержанного отрыва до обнуления скорости корпуса, с
+  liftoff_timeout_s: 0.20   # от задержанного отрыва до обнуления скорости корпуса, с
   delta_T_gt: 1.0           # длительность плавного перехода между походками [с]
 
   contact_debounce: 2       # больше -> надёжнее против шума, но позже ловит ранний контакт

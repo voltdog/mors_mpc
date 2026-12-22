@@ -1,95 +1,59 @@
-#ifndef _convex_mpc_hpp_
-#define _convex_mpc_hpp_
+#pragma once
 
-#include <iostream>
-#include <vector>
+#include "structs.hpp"
+#include <OsqpEigen/OsqpEigen.h>
 #include <Eigen/Dense>
 #include <Eigen/Sparse>
+#include <memory>
+#include <vector>
 
-#include "OsqpEigen/OsqpEigen.h"
-// extern "C" {
-// #include "osqp.h"
-// #include "workspace.h"
-// }
-#include <vbmath.hpp>
-#include "structs.hpp"
-#include "system_functions.hpp"
-
-using namespace Eigen;
-using namespace std;
-
-typedef Eigen::SparseMatrix<double> Sparse_Matrix;
-
-// #define NUM_LEGS 4
-
-class ConvexMPC{
+class ConvexMPC {
 public:
-    ConvexMPC();
+    struct Profile {
+        double dynamics_us{}, cost_us{}, constraints_us{}, update_us{}, solve_us{};
+        int iterations{};
+    };
+
+    // The profile belongs to the calling MPC thread. Skipped stages are zero.
+    const Profile& last_profile() const { return profile; }
     void reset_solution();
-    bool converged() const;
-    ~ConvexMPC();
+    bool converged() const { return solved; }
 
     void set_mpc_params(double timestep, int horizon, double friction_coeff,
-                        double f_min, double f_max, VectorXd &Q, VectorXd &R);
-    void set_physical_params(RobotPhysicalParams &robot_params);
+                        double f_min, double f_max, const VectorXd& Q, const VectorXd& R);
+    void set_physical_params(const RobotPhysicalParams& robot_params);
     void set_inertial_params(const Matrix3d& inertia_tensor_world);
     VectorXd get_contact_forces(const VectorXd& x0, const VectorXd& x_ref,
-                                const MatrixXd& foot_positions, const vector<int>& contact_state);
+                                const MatrixXd& foot_positions, const std::vector<int>& contact_state);
 
 private:
-    
-    void calc_AB_matrices(const VectorXd& body_rpy, const MatrixXd& foot_positions,
-                          MatrixXd& A_mat, MatrixXd& B_mat);
-    void calc_discrete_matrices(const MatrixXd& A_mat, const MatrixXd& B_mat, const double planning_timestep,
-                                MatrixXd& Ad_mat, MatrixXd& Bd_mat);
-    void calc_QP_matrices(const int planning_horizon_steps, const VectorXd& x0, const VectorXd& state_ref,
-                          const MatrixXd& Ad_mat, const MatrixXd& Bd_mat,
-                          Sparse_Matrix& H_sparse, VectorXd& q_dense);
-    void calc_constraint_matrix(const int planning_horizon_steps,
-                                const Vector4d& friction_coeff, Sparse_Matrix& Ac_sparse);
-    void calc_constraint_bounds(const int planning_horizon_steps, const vector<int>& contact_state,
-                                     const double fz_max, const double fz_min,
-                                     VectorXd& l, VectorXd& u);
-    void init_hessian_pattern();
-    void update_hessian_values_from_dense();
+    friend struct ConvexMpcTest;
+    using State = Eigen::Matrix<double, 13, 1>;
+    using Input = Eigen::Matrix<double, 12, 1>;
+    using InputMatrix = Eigen::Matrix<double, 13, 12>;
+    struct Problem {
+        Eigen::SparseMatrix<double> H;
+        VectorXd q, lb, ub, primal, dual;
+        OsqpEigen::Solver solver;
+    };
 
-    void init_solver();
-    bool update_solver();
+    void init_problem(Problem& qp, int count);
+    void calc_dynamics(double yaw, const MatrixXd& foot_positions);
+    void calc_QP_matrices(Problem& qp, const VectorXd& x0, const VectorXd& state_ref);
+    bool update_solver(Problem& qp);
 
-    RobotPhysicalParams robot_params;
-    VectorXd cur_rpy;
-
-    double dt;
-    int horizon;
-    Vector4d friction_coeff;
-    double f_min;
-    double f_max;
-    VectorXd Qqp_diag, Rqp_diag;
-
-    double cos_yaw;
-    double sin_yaw;
-    int num_legs;
-    
-
+    Profile profile;
+    double dt{}, friction_coeff{}, f_min{}, f_max{};
+    int horizon{};
+    State Q;
+    Input R;
     Matrix3d inv_inertia, inv_mass;
-
-    Matrix3d R_z;
-    MatrixXd Ac_dense;
-
-    MatrixXd A, B;
-    MatrixXd Ad, Bd;
-    MatrixXd A_qp, B_qp, H_dense, weighted_B_qp;
-
-    OsqpEigen::Solver solver;
-
-    Sparse_Matrix H;
-    VectorXd q, state_error, weighted_state_error;
-    Sparse_Matrix Ac;
-    VectorXd lb, ub, Xref;
-
-    VectorXd ref_grf_yaw_aligned, ref_grf;
-    double friction_l_u;
-    std::vector<OSQPInt> hessian_update_indices;
+    Eigen::Matrix<double, 13, 13> Ad;
+    InputMatrix Bd;
+    MatrixXd lag_weights;
+    Eigen::Matrix<double, 13, Eigen::Dynamic> errors;
+    std::vector<std::unique_ptr<Problem>> problems;
+    std::vector<int> active;
+    VectorXd previous_primal, previous_dual;
+    bool solved = false;
 };
-
-#endif //_convex_mpc_hpp_

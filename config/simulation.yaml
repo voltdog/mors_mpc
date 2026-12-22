@@ -2,7 +2,7 @@ frequency: 1000
 mjcf_root: "MJCF/mors.xml"
 render_quality: "high" # "high" or "low"
 
-scene: "stairs" # "stairs" "platform" "patch" "boxes" "ramp" "flat" "boards" "stumps" "building" "building_obstacle"
+scene: "platform" # "stairs" "platform" "patch" "boxes" "ramp" "flat" "boards" "stumps" "building" "building_obstacle"
 
 fixed_base: False
 init_body_pos: [0.0, 0.0, 0.4] # [x, y, z]
