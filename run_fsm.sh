@@ -56,6 +56,7 @@ trap 'exit 143' TERM
 trap cleanup EXIT
 
 start_component .mpc_venv/bin/python Simulator/mors_simulator.py
+start_component ./HeightMapBuilder/build/height_map_builder "$CONFIGPATH/heightmap_builder.yaml"
 start_component ./FSMLocomotion/build/fsm_locomotion_node
 start_component ros2 launch ros2lcm_bridge bridge.launch.py "lcm_url:=$LCM_LOCOMOTION_URL"
 ros_launch_pid=$!

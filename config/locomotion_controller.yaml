@@ -6,13 +6,14 @@ standup:
   max_joint_speed_rad_s: 1.0  # лимит суставной траектории подготовки, рад/с
 
 switch_kin_sch:
-  kp: 24.0
-  kd: 0.4
-  max_joint_speed_rad_s: 1.0
-  handoff_s: 0.4  # минимальное время передачи управления, с
-  preparation_height_m: 0.29
-  max_body_height_speed_mps: 0.05
-  height_motion_min_s: 1.5
+  kp: 32.0
+  kd: 0.55
+  max_joint_speed_rad_s: 6.0
+  handoff_s: 0.14  # минимальное время передачи управления, с
+  knee_threshold_rad: 0.40  # перехват, когда оба |q_knee| в паре не превышают порог, рад
+  preparation_height_m: 0.210  # над средним уровнем центров стоп при любом adaptation_type, м
+  max_body_height_speed_mps: 0.24
+  height_motion_min_s: 0.18
 
 recovery:
   t_sw: 0.18  # с
@@ -39,8 +40,8 @@ stance_controller_mpc:
 
 wbic:
   handoff_timeout_ms: 50
-  Qf_entry: 0.565 #5.0 #
-  Qa_entry: 4.182
+  Qf_entry: 1.0 #0.565 #5.0 #
+  Qa_entry: 0.2 #4.182
 
   body_ori_task_kp: 120.0
   body_ori_task_kd: 26.0
@@ -65,10 +66,16 @@ reference_generator:
   foot_valid_radius: 1.0    # стопа дальше этого расстояния от корпуса считается невалидной [м]
 
 swing_controller:
+  # MuJoCo, ступени 0.14 × 0.336 м, схема <<, рысь, adaptation_type=0.
+  # Уставки через bridge: vx=0.30 м/с, z=0.210 м, t_sw=0.25 с, t_st=0.425 с,
+  # stride_height=0.060 м, dz_near_ground=-0.40 м/с.
   interleave_x: [0.0, 0.0, 0.0, 0.0]
-  interleave_y: [0.09, 0.09, 0.09, 0.09]
+  # interleave_y: [0.09, 0.09, 0.09, 0.09]
+  interleave_y: [0.06, 0.06, 0.06, 0.06]
   dz_near_ground: -0.4 #-0.05
-  rising_proportion: 0.35   # доля времени переноса на подъём стопы
+  late_search_depth_m: 0.08  # предел опускания от последнего задания SWING, м
+  rising_proportion: 0.5   # доля времени переноса на подъём стопы
+  rising_x_proportion: 0.5  # доля пути по XY к вершине без бокового отвода [0, 1]
 
   # foot step planner
   k1_fsp: 0.002 # 0.01
@@ -98,7 +105,8 @@ swing_controller:
 
 gait_scheduler:
   start_td_detecting: 0.55
+  liftoff_timeout_s: 0.10   # от задержанного отрыва до обнуления скорости корпуса, с
   delta_T_gt: 1.0           # длительность плавного перехода между походками [с]
 
   contact_debounce: 2       # больше -> надёжнее против шума, но позже ловит ранний контакт
-  vz_contact_thresh: 0.2    # меньше -> строже отсев ложных касаний (стопа должна почти стоять)
+  vz_contact_thresh: 0.1    # меньше -> строже отсев ложных касаний (стопа должна почти стоять)

@@ -9,14 +9,13 @@ ContactStateFSM::ContactStateFSM(double start_td_detecting,
     : start_td_detecting(start_td_detecting),
       contact_debounce_(contact_debounce),
       vz_contact_thresh_(vz_contact_thresh),
-      state(4, STANCE),
-      contact_count_(4, 0) {}//, phi_pre(4, 0.0) {}
+      contact_count_(4, 0) {}
 
 // Метод step
-std::vector<int> ContactStateFSM::step(const std::vector<bool>& contact_flag,
-                                       const std::vector<double>& phi,
-                                       const std::vector<int>& des_leg_state,
-                                       const std::vector<double>& foot_vz)
+void ContactStateFSM::step(const std::vector<bool>& contact_flag,
+                           const std::vector<double>& phi,
+                           const std::vector<int>& des_leg_state,
+                           const std::vector<double>& foot_vz, std::vector<int>& state)
 {
     for (int i = 0; i < 4; ++i) {
         // "Подтверждённое" касание: наблюдатель силы сработал И стопа почти не движется по
@@ -67,10 +66,5 @@ std::vector<int> ContactStateFSM::step(const std::vector<bool>& contact_flag,
                 state[i] = STANCE;
             }
         }
-
-        // Обновляем предыдущее значение фазы
-        // phi_pre[i] = phi[i];
     }
-
-    return state;
 }

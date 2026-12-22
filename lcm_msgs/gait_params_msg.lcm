@@ -10,4 +10,6 @@ struct gait_params_msg
     float t_st; // stance phse duration
 
     float stride_height;
+
+    float dz_near_ground;
 }

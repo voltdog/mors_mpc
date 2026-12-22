@@ -43,7 +43,7 @@ public:
     virtual void set_locomotion_mode(const u_int8_t& mode);
 
     virtual void set_robot_cmd(const RobotData& robot_cmd);
-    // Overrides only world Z/Vz in standing; committed with the next robot command.
+    // Standing Z/Vz and optional roll/pitch lock, committed with the next robot command.
     virtual void set_body_height_override(std::optional<BodyHeightCommand>) {}
     virtual void set_wbc_cmd(const WbcDesiredCommand& wbc_cmd);
     virtual void set_joints_cmd(const JointCommand& joints_cmd);
@@ -51,7 +51,8 @@ public:
     virtual void set_gait_params(const double& t_st,
                                  const double& t_sw,
                                  const vector<double>& gait_type,
-                                 const double& stride_height);
+                                 const double& stride_height,
+                                 const double& dz_near_ground);
     
     // adaptation types declared in structs.hpp: INCL_ADAPT, HEIGHT_ADAPT, NOADAPT
     virtual void set_adaptation_type(const u_int8_t& adaptation_type);

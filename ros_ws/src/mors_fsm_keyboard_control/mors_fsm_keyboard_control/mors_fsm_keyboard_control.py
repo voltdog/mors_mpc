@@ -20,11 +20,13 @@ from rclpy.signals import SignalHandlerOptions
 
 BODY_Z_MIN = 0.1
 BODY_Z_MAX = 0.26
-KEYBOARD_BODY_Z = 0.206
+KEYBOARD_BODY_Z = 0.210
 KEYBOARD_BODY_Z_STEP = 0.002
-KEYBOARD_STRIDE_HEIGHT = 0.04
+KEYBOARD_STRIDE_HEIGHT = 0.06
 KEYBOARD_STRIDE_HEIGHT_STEP = 0.005
-KEYBOARD_T_SW = 0.18
+KEYBOARD_DZ_NEAR_GROUND = -0.40
+KEYBOARD_DZ_NEAR_GROUND_STEP = 0.01
+KEYBOARD_T_SW = 0.25
 KEYBOARD_T_SW_STEP = 0.01
 KEYBOARD_T_SW_MIN = 0.01
 KEYBOARD_T_ST_MAX = 0.5
@@ -80,6 +82,7 @@ class MorsFsmKeyboardControl(Node):
         self.keyboard_body_z = KEYBOARD_BODY_Z
         self.filtered_body_z = KEYBOARD_BODY_Z
         self.keyboard_stride_height = KEYBOARD_STRIDE_HEIGHT
+        self.keyboard_dz_near_ground = KEYBOARD_DZ_NEAR_GROUND
         self.keyboard_t_sw = KEYBOARD_T_SW
         self.keyboard_speed = KEYBOARD_DEFAULT_SPEED
         self.directions = {'x': 0.0, 'y': 0.0, 'yaw': 0.0}
@@ -298,21 +301,28 @@ class MorsFsmKeyboardControl(Node):
                 self._request_kinematics(KINEMATICS_KEYS[key])
 
     def _handle_escape_sequence(self, sequence):
-        if not sequence.startswith('\x1b[') or sequence[-1] not in ('A', 'B'):
+        if not sequence.startswith('\x1b[') or sequence[-1] not in ('A', 'B', 'C', 'D'):
             return
+        arrow = sequence[-1]
         params = sequence[2:-1]
         try:
             modifier = int(params.split(';')[-1]) if ';' in params else 1
         except ValueError:
             modifier = 1
-        direction = 1.0 if sequence[-1] == 'A' else -1.0
+        if arrow in ('C', 'D'):
+            if modifier == 5:
+                direction = 1.0 if arrow == 'D' else -1.0
+                self.keyboard_dz_near_ground = min(0.0, round(
+                    self.keyboard_dz_near_ground + direction * KEYBOARD_DZ_NEAR_GROUND_STEP, 2))
+            return
+        direction = 1.0 if arrow == 'A' else -1.0
         if modifier in (5, 6, 7, 8):
             self.keyboard_t_sw = max(
                 KEYBOARD_T_SW_MIN, self.keyboard_t_sw + direction * KEYBOARD_T_SW_STEP)
         elif modifier in (2, 4, 6, 8):
             self.keyboard_stride_height = max(
                 0.0, self.keyboard_stride_height + direction * KEYBOARD_STRIDE_HEIGHT_STEP)
-        else:
+        elif modifier != 3:
             self.keyboard_body_z = min(BODY_Z_MAX, max(
                 BODY_Z_MIN, self.keyboard_body_z + direction * KEYBOARD_BODY_Z_STEP))
 
@@ -352,6 +362,7 @@ class MorsFsmKeyboardControl(Node):
         self.cmd_pose_msg.linear.z = self.filtered_body_z
         self.gait_params_msg.standing = self.control_mode != ModeCommand.LOCOMOTION
         self.gait_params_msg.stride_height = self.keyboard_stride_height
+        self.gait_params_msg.dz_near_ground = self.keyboard_dz_near_ground
         self.gait_params_msg.t_sw = self.keyboard_t_sw
         self.gait_params_msg.t_st = self._t_st_for_speed()
         self.gait_params_msg.gait_offsets = KEYBOARD_GAIT_TYPE
@@ -379,6 +390,7 @@ class MorsFsmKeyboardControl(Node):
             f'yaw rate max: {self.keyboard_speed * 2.0:.1f} rad/s',
             f'robot height: {self.keyboard_body_z:.3f} m',
             f'stride height: {self.keyboard_stride_height:.3f} m',
+            f'dz near ground: {self.keyboard_dz_near_ground:.2f} m/s',
             f't_sw: {self.keyboard_t_sw:.2f} s',
             f't_st: {self._t_st_for_speed():.4f} s',
         ]
@@ -401,6 +413,7 @@ class MorsFsmKeyboardControl(Node):
             'Up/Down: body height +/-0.002 m',
             'Ctrl+Up/Down: swing duration +/-0.01 s',
             'Shift+Up/Down: stride height +/-0.005 m',
+            'Ctrl+Left/Right: foot Z velocity near ground +/- 0.01 m/s',
             '1..9: speed 0.1..0.9 | Ctrl+C: exit',
             'Shift+1..4 (! @ # $): knees INSIDE / OUTSIDE / BACK / FRONT',
             self._style('=' * 60, '90'),

@@ -26,7 +26,8 @@ public:
     void set_joints_cmd(const JointCommand& cmd) override;
     void set_standing_xy(const Eigen::Vector2d& xy) override;
     void set_gait_params(const double& stance, const double& swing,
-                         const std::vector<double>& offsets, const double& height) override;
+                         const std::vector<double>& offsets, const double& height,
+                         const double& dz_near_ground) override;
     void set_adaptation_type(const uint8_t& adaptation) override;
     void set_active_legs(const std::vector<bool>& legs) override;
     void start_thread() override;

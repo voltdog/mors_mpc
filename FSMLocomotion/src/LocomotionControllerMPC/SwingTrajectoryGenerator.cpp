@@ -1,8 +1,26 @@
 #include "SwingTrajectoryGenerator.hpp"
+#include <algorithm>
 #include <cmath>
 
-SwingTrajectoryGenerator::SwingTrajectoryGenerator(double sim_freq, double rising_proportion)
+namespace {
+// Invert the rest-to-rest quintic once, outside the control loop.
+double phase_at_distance(double distance) {
+    if (distance == 0.0 || distance == 1.0) return distance;
+    double lo = 0.0, hi = 1.0;
+    for (int i = 0; i < 53; ++i) {
+        const double u = (lo + hi) * 0.5;
+        const double s = u * u * u * (10.0 + u * (-15.0 + 6.0 * u));
+        if (s < distance) lo = u;
+        else hi = u;
+    }
+    return (lo + hi) * 0.5;
+}
+} // namespace
+
+SwingTrajectoryGenerator::SwingTrajectoryGenerator(double sim_freq, double rising_proportion,
+                                                 std::optional<double> rising_x_proportion, double late_search_depth_m)
     : sim_freq(sim_freq), rising_proportion(rising_proportion), inc(1.0 / sim_freq), dz_near_ground(0.0),
+      late_search_depth_m(late_search_depth_m),
       t_zr(4, 0.0), t_zd(4, 0.0), t_xsw(4, 0.0), t_ysw(4, 0.0),
       a_zr(4, std::vector<double>(6)), a_zd(4, std::vector<double>(6)),
       a_xsw(4, std::vector<double>(6)), a_ysw(4, std::vector<double>(6)),
@@ -14,7 +32,15 @@ SwingTrajectoryGenerator::SwingTrajectoryGenerator(double sim_freq, double risin
       p_x(4, 0.0), p_y(4, 0.0), p_z(4, 0.0),
       p_ref(12, 0.0), d_p_ref(12, 0.0), dd_p_ref(12, 0.0)
 {
-        tf = 0.0;
+    tf = 0.0;
+    if (rising_x_proportion) {
+        // Fit the longest monotone XY swing that reaches the requested distance at lift apex.
+        const double u = phase_at_distance(*rising_x_proportion);
+        if (u < rising_proportion)
+            xy_start_phase = (rising_proportion - u) / (1.0 - u);
+        else
+            xy_end_phase = rising_proportion / u;
+    }
 }
 
 std::vector<double> SwingTrajectoryGenerator::calc_a(double p0, double pf, double tf,
@@ -94,10 +120,14 @@ void SwingTrajectoryGenerator::reset_offsets() {
 std::tuple<std::vector<double>, std::vector<double>, std::vector<double>>
 SwingTrajectoryGenerator::step(const std::vector<double>& it, const std::vector<int>& cnt,
                                const std::vector<int>& leg_phase) {
+    const double xy_start = tf * xy_start_phase;
+    const double xy_duration = tf * (xy_end_phase - xy_start_phase);
     for (int i = 0; i < 4; ++i) {
+        if (leg_phase[i] != LATE_CONTACT) search_depth_[i] = 0.0;
         if (leg_phase[i] == SWING) {
-            auto [p_x_val, d_p_x_val, dd_p_x_val] = map_xy_swing(it[i], p_start[i][X], p_finish[i][X], d_p_start[i][X], tf);
-            auto [p_y_val, d_p_y_val, dd_p_y_val] = map_xy_swing(it[i], p_start[i][Y], p_finish[i][Y], d_p_start[i][Y], tf);
+            const double xy_time = std::clamp(it[i] - xy_start, 0.0, xy_duration);
+            auto [p_x_val, d_p_x_val, dd_p_x_val] = map_xy_swing(xy_time, p_start[i][X], p_finish[i][X], d_p_start[i][X], xy_duration);
+            auto [p_y_val, d_p_y_val, dd_p_y_val] = map_xy_swing(xy_time, p_start[i][Y], p_finish[i][Y], d_p_start[i][Y], xy_duration);
 
             double p_z_val, d_p_z_val, dd_p_z_val;
             if (0 <= it[i] && it[i] < tf * rising_proportion) {
@@ -117,10 +147,27 @@ SwingTrajectoryGenerator::step(const std::vector<double>& it, const std::vector<
             dd_p_ref[3 * i] = dd_p_x_val;
             dd_p_ref[3 * i + 1] = dd_p_y_val;
             dd_p_ref[3 * i + 2] = dd_p_z_val;
+
+            if (p_rise[i][X] != 0.0 || p_rise[i][Y] != 0.0) {
+                const double t_rise = tf * rising_proportion;
+                const auto [f, df, ddf] = it[i] < t_rise
+                    ? map_xy_swing(it[i], 0.0, 1.0, 0.0, t_rise)
+                    : map_xy_swing(it[i] - t_rise, 1.0, 0.0, 0.0, tf - t_rise);
+                for (int axis : {X, Y}) {
+                    p_ref[3 * i + axis] += p_rise[i][axis] * f;
+                    d_p_ref[3 * i + axis] += p_rise[i][axis] * df;
+                    dd_p_ref[3 * i + axis] += p_rise[i][axis] * ddf;
+                }
+            }
         } else if (leg_phase[i] == LATE_CONTACT) {
-            double dz = dz_near_ground;// -0.6;//dz_near_ground < -0.1 ? dz_near_ground : -0.1;
-            p_ref[3 * i + 2] += dz * inc;
-            d_p_ref[3 * i + 2] = dz;
+            const double depth = std::min(late_search_depth_m, search_depth_[i] - std::min(0.0, dz_near_ground) * inc);
+            p_ref[3 * i + Z] -= depth - search_depth_[i];
+            search_depth_[i] = depth;
+            for (int axis = 0; axis < 3; ++axis) {
+                d_p_ref[3 * i + axis] = 0.0;
+                dd_p_ref[3 * i + axis] = 0.0;
+            }
+            if (depth < late_search_depth_m) d_p_ref[3 * i + Z] = std::min(0.0, dz_near_ground);
         }
     }
     return {p_ref, d_p_ref, dd_p_ref};

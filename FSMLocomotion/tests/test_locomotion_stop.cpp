@@ -40,7 +40,7 @@ public:
     }
 
     void set_gait_params(const double&, const double&, const std::vector<double>&,
-                         const double&) override { ++gait_count; }
+                         const double&, const double&) override { ++gait_count; }
 
     RobotData command;
     std::uint8_t mode = standing_mode;

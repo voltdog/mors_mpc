@@ -227,10 +227,12 @@ void LCMExchanger::gaitParamsHandler(const lcm::ReceiveBuffer*,
                                      const std::string&,
                                      const mors_msgs::gait_params_msg* msg)
 {
+    if (!std::isfinite(msg->dz_near_ground)) return;
     lock_guard<mutex> lock(gait_params_mutex);
     setpoints.t_sw = msg->t_sw;
     setpoints.t_st = msg->t_st;
     setpoints.stride_height = msg->stride_height;
+    setpoints.dz_near_ground = msg->dz_near_ground;
     setpoints.gait_type.assign(msg->gait_type, msg->gait_type + NUM_LEGS);
 }
 

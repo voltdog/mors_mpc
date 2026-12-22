@@ -108,6 +108,14 @@ target_link_libraries(fsm_locomotion_node PRIVATE fsm_locomotion)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(test_gait_scheduler tests/test_gait_scheduler.cpp)
+  target_link_libraries(test_gait_scheduler PRIVATE vision_mpc)
+  add_test(NAME fsm_gait_scheduler COMMAND test_gait_scheduler)
+
+  add_executable(test_swing_trajectory tests/test_swing_trajectory.cpp)
+  target_link_libraries(test_swing_trajectory PRIVATE vision_mpc)
+  add_test(NAME fsm_swing_trajectory COMMAND test_swing_trajectory)
+
   add_executable(test_locomotion_stop tests/test_locomotion_stop.cpp)
   target_link_libraries(test_locomotion_stop PRIVATE fsm_locomotion)
   target_compile_options(test_locomotion_stop PRIVATE

@@ -26,3 +26,4 @@ float32 t_sw
 float32 t_st
 float32[4] gait_offsets
 bool standing
+float32 dz_near_ground

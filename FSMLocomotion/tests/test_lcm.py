@@ -21,6 +21,8 @@ except ModuleNotFoundError:
 
 
 STANDUP_TIMEOUT = 8.0
+STANCE = 1
+LATE_CONTACT = 2
 STANDUP_POSE = (
     0.0, -1.57, 2.9, 0.0, 1.57, -2.9,
     0.0, 1.57, -2.9, 0.0, -1.57, 2.9,
@@ -171,6 +173,62 @@ class NodeTest:
         self.remains_damped(State.PASSIVE, 0.23)
 
 
+def check_near_ground_velocity(test):
+    phase = None
+    foot_vz = None
+    body_vx = None
+    next_command = 0.0
+
+    def receive_phase(_channel, data):
+        nonlocal phase
+        phase = PhaseSignal.decode(data).phase[1]
+
+    def receive_wbc_cmd(_channel, data):
+        nonlocal foot_vz, body_vx
+        command = WbcCommand.decode(data)
+        foot_vz = command.legs.l1_vel[2]
+        body_vx = command.body.lin_vel[0]
+
+    def wait_for_velocity(expected, *, stopped=False):
+        def matches():
+            nonlocal next_command
+            now = time.monotonic()
+            if now >= next_command:
+                test.velocity(x=-0.2)
+                next_command = now + 0.05
+            return (phase == LATE_CONTACT and foot_vz is not None and (not stopped or body_vx == 0.0)
+                    and math.isclose(foot_vz, expected, rel_tol=0.0, abs_tol=1e-9))
+
+        test.wait_for(matches, f"L1 vertical velocity {expected} m/s in LATE_CONTACT")
+
+    phase_subscription = test.bus.subscribe("GAIT_PHASE", receive_phase)
+    wbc_subscription = test.bus.subscribe("WBC_CMD", receive_wbc_cmd)
+    test.robot_state.legs.contact_states[1] = False
+    wait_for_velocity(-0.4)
+
+    gait = GaitParams()
+    gait.t_st, gait.t_sw, gait.stride_height = 0.3, 0.2, 0.06
+    gait.gait_type = [0.0, 0.5, 0.5, 0.0]
+    for velocity in (-0.25, 0.0):
+        gait.dz_near_ground = velocity
+        test.bus.publish("GAIT_PARAMS", gait.encode())
+        wait_for_velocity(velocity)
+
+    # Команда движения остаётся свежей. После тайм-аута корпус останавливается,
+    # но стопа продолжает поиск до ограничения глубины.
+    gait.dz_near_ground = -0.25
+    test.bus.publish("GAIT_PARAMS", gait.encode())
+    wait_for_velocity(-0.25)
+    assert body_vx < 0.0
+    wait_for_velocity(-0.25, stopped=True)
+    wait_for_velocity(0.0)
+    assert body_vx == 0.0
+    test.robot_state.legs.contact_states[1] = True
+    test.wait_for(lambda: phase == STANCE and body_vx < 0.0, "resume after late contact")
+    test.bus.unsubscribe(phase_subscription)
+    test.bus.unsubscribe(wbc_subscription)
+
+
 def exercise(test):
     test.state(State.PASSIVE)
     test.remains_damped(State.PASSIVE, 0.06)
@@ -213,12 +271,9 @@ def exercise(test):
     test.effective(State.STANDING, State.STANDING)
     test.remains_in(State.STANDING, 0.06)
 
-    gait = GaitParams()
-    gait.t_st, gait.t_sw, gait.stride_height = 0.3, 0.2, 0.06
-    gait.gait_type = [0.0, 0.5, 0.5, 0.0]
-    test.bus.publish("GAIT_PARAMS", gait.encode())
     test.velocity(x=-0.2)
     test.state(State.LOCOMOTION)
+    check_near_ground_velocity(test)
 
     # Вертикальная скорость в мире даёт продольную скорость наклонённого корпуса.
     telemetry.body.orientation_quaternion = [0.0, 0.3826834, 0.0, 0.9238795]
@@ -509,6 +564,10 @@ def exercise_laydown(test):
 
 
 def exercise_switch_kin_sch(test):
+    import yaml
+
+    config = Path(__file__).resolve().parents[2] / "config" / "locomotion_controller.yaml"
+    speed_limit = yaml.safe_load(config.read_text())["switch_kin_sch"]["max_joint_speed_rad_s"]
     test.state(State.PASSIVE)
     test.send(Command.START_ACTION, Command.CHANGE_KINEMATICS, Command.KNEE_BACK)
     test.result(Command.START_ACTION, Result.REJECTED, "STANDING")
@@ -553,18 +612,43 @@ def exercise_switch_kin_sch(test):
     test.state(State.STANDING)
     assert all(all(kp < 3.0 for kp in cmd.kp) for _, cmd in test.servo_trace), "No-op took joint control"
     test.follow_action_joints = True
+    # During preparation the measured tilt must take precedence over the standing command.
+    test.velocity()
+    test.robot_state.body.orientation_euler = [0.01, -0.02, 0.0]
+    test.robot_state.body.orientation_quaternion = [
+        math.sin(.005) * math.cos(.01), -math.cos(.005) * math.sin(.01),
+        math.sin(.005) * math.sin(.01), math.cos(.005) * math.cos(.01)]
+    test.run_for(0.05)
+    ascent_tilts = []
+
+    def record_ascent(_channel, data):
+        cmd = MpcCommand.decode(data)
+        if cmd.cmd_vel[2] > 0.001:
+            ascent_tilts.append(cmd.cmd_pose[3:5])
+        # Model the measured extension of each pair as the body pitches.
+        pitch = cmd.cmd_pose[4]
+        if abs(pitch + .02) > .05:
+            for knee in ((2, 5) if pitch < -.02 else (8, 11)):
+                q = test.robot_state.joints.position
+                if abs(normalized(q[knee])) > .5:
+                    q[knee] = math.copysign(.2, normalized(q[knee]))
+
+    test.bus.subscribe("MPC_CMD", record_ascent)
 
     for params, signs in ((Command.KNEE_BACK, [1, -1, 1, -1]),
                           (Command.KNEE_FRONT, [-1, 1, -1, 1]),
                           (Command.KNEE_OUTSIDE, [-1, 1, 1, -1]),
                           (Command.KNEE_INSIDE, [1, -1, -1, 1])):
+        ascent_tilts.clear()
         before = test.robot_state.joints.position.copy()
         before[2::3] = map(normalized, before[2::3])
         target = before.copy()
         for leg, sign in enumerate(signs):
             j = 3 * leg + 2
             if (before[j] > 0.0) != (sign > 0):
-                target[j - 1], target[j] = -before[j - 1], -before[j]
+                knee = math.copysign(.2, before[j])
+                target[j - 1] += 2 * math.atan2(.1485 * math.sin(knee), .13 + .1485 * math.cos(knee))
+                target[j] = -knee
         test.servo_trace = []
         test.send(Command.START_ACTION, Command.CHANGE_KINEMATICS, params)
         test.result(Command.START_ACTION, Result.ACCEPTED)
@@ -578,6 +662,7 @@ def exercise_switch_kin_sch(test):
         test.send(Command.CANCEL_ACTION)
         test.result(Command.CANCEL_ACTION, Result.REJECTED, "Unsupported")
         test.result(Command.START_ACTION, Result.SUCCEEDED, timeout=18.0)
+        assert ascent_tilts and all(matches(tilt, [0.01, -0.02]) for tilt in ascent_tilts), "Tilt lock missing"
         current = test.state(State.STANDING)
         assert current.cur_action == current.cur_params == -1
         trace = test.servo_trace
@@ -589,18 +674,22 @@ def exercise_switch_kin_sch(test):
         assert any(matches(angles(cmd), target) and not any(cmd.velocity)
                    for _, cmd in trace[full[0]:full[-1] + 1]), "Final measured-angle target missing"
         test.pump()
-        # Old WBIC results must never replace direct commands during the action.
-        assert all(all(math.isclose(kp, 12.0, abs_tol=1e-6) for kp in cmd.kp)
-                   for _, cmd in trace[full[0]:full[-1] + 1])
+        # Each pair has its own continuous joint-control interval, separated by WBIC.
+        intervals = 1 + sum(b != a + 1 for a, b in zip(full, full[1:]))
+        assert intervals == sum(not matches(before[i:i+6], target[i:i+6]) for i in (0, 6))
+        if intervals == 2:
+            assert any(cmd.kp[0] < 2.1 for _, cmd in trace[full[0]:full[-1]])
         test.pump()
         assert any(2.1 < cmd.kp[0] < 11.9 for _, cmd in trace[:full[0]]), "Missing entry gain ramp"
         assert any(2.1 < cmd.kp[0] < 11.9 for _, cmd in trace[full[-1] + 1:]), "Missing return gain ramp"
-        assert all(abs(v) <= 1.0 + 2e-5 for _, cmd in trace for v in cmd.velocity), "Speed limit exceeded"
+        assert all(abs(v) <= speed_limit + 2e-5 for _, cmd in trace for v in cmd.velocity), "Speed limit exceeded"
         test.pump()
         front_moves = not matches(before[:6], target[:6])
         rear_moves = not matches(before[6:], target[6:])
         if front_moves and rear_moves:
-            rear_start = next(i for i in full if any(abs(v) > 1e-5 for v in trace[i][1].velocity[6:]))
+            rear_start = next(b for a, b in zip(full, full[1:]) if b != a + 1)
+            assert any(abs(trace[i][1].velocity[2]) > .1 for i in full if i < rear_start)
+            assert any(abs(trace[i][1].velocity[8]) > .1 for i in full if i >= rear_start)
             assert any(matches(angles(cmd)[:6], target[:6]) and not any(cmd.velocity)
                        for _, cmd in trace[full[0]:rear_start]), "Rear pair started before front finished"
         for i in full:
@@ -644,7 +733,7 @@ def run_node(executable, run_test, *, servo_url):
             config = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             shutil.copytree(Path(__file__).resolve().parents[2] / "config", config, dirs_exist_ok=True)
             robot = config / "robot.yaml"
-            settings = robot.read_text()
+            settings = re.sub(r"(?m)^(\s*)debug_mode:.*$", r"\1debug_mode: true", robot.read_text())
             if run_test == exercise:
                 # Фиксируем пороги сценария независимо от пользовательской настройки робота.
                 for key, thresholds in (
@@ -653,8 +742,12 @@ def run_node(executable, run_test, *, servo_url):
                     ("recovery_exit_standing", "{position_m: 0.04, velocity_mps: 0.08}"),
                 ):
                     settings = re.sub(rf"(?m)^(\s*){key}:.*$", rf"\1{key}: {thresholds}", settings)
+                controller = config / "locomotion_controller.yaml"
+                controller.write_text(re.sub(r"(?m)^[ \t]*dz_near_ground:.*\n", "", controller.read_text()))
             else:
-                settings = re.sub(r"(?m)^(\s*)debug_mode:.*$", r"\1debug_mode: true", settings)
+                # The simulated encoders and gain-ramp assertions use a fixed joint gain.
+                controller = config / "locomotion_controller.yaml"
+                controller.write_text(re.sub(r"(?m)^(switch_kin_sch:\n +kp:).*", r"\1 12.0", controller.read_text()))
             robot.write_text(settings)
             env["CONFIGPATH"] = str(config)
         log = stack.enter_context(tempfile.TemporaryFile())
@@ -688,6 +781,7 @@ if __name__ == "__main__":
         )
         sys.path.insert(0, bindings)
         from mors_msgs import gait_params_msg as GaitParams
+        from mors_msgs import phase_signal_msg as PhaseSignal
         from mors_msgs import robot_cmd_msg as RobotCommand
         from mors_msgs import mpc_cmd_msg as MpcCommand
         from mors_msgs import robot_mode_cmd_msg as Command
@@ -695,6 +789,7 @@ if __name__ == "__main__":
         from mors_msgs import robot_mode_state_msg as State
         from mors_msgs import servo_cmd_msg as ServoCommand
         from mors_msgs import robot_state_msg as RobotState
+        from mors_msgs import wbc_cmd_msg as WbcCommand
 
         if sys.argv[4:] == ["switch_kin_sch"]:
             run_node(executable, exercise_switch_kin_sch, servo_url=True)

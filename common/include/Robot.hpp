@@ -60,6 +60,9 @@ public:
                         std::vector<Eigen::Matrix3d>& M_legs,
                         std::vector<Eigen::Vector3d>& h_legs);
 
+    void set_state(const RobotData& body_state,
+                   const wbic_types::Vector12d& joint_pos,
+                   const wbic_types::Vector12d& joint_vel);
     void update(const RobotData& body_state,
                 const wbic_types::Vector12d& joint_pos,
                 const wbic_types::Vector12d& joint_vel);
@@ -86,6 +89,10 @@ public:
     const wbic_types::Vector18d& get_nle_vector() const;
     const wbic_types::Vector18d& get_tau(const wbic_types::Vector18d& a,
                                          const wbic_types::Vector12d& fr);
+
+    void get_inertial_params(double& mass, Vector3d& com_position_world, Matrix3d& inertia_tensor_world);
+    void get_inertial_params(double& mass, Vector3d& com_position_world, Matrix3d& inertia_tensor_world,
+                             Vector3d& com_velocity_world);
 
 
     int nq, nv;

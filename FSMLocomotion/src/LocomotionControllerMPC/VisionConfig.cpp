@@ -30,13 +30,21 @@ VisionConfig::VisionConfig(const std::filesystem::path& directory) {
     contact_velocity = gait["vz_contact_thresh"].as<double>(0.1);
     contact_debounce = gait["contact_debounce"].as<int>(3);
     transition_s = positive(gait, "delta_T_gt");
+    liftoff_timeout_s = gait["liftoff_timeout_s"] ? positive(gait, "liftoff_timeout_s") : 0.1;
     filter_hz = positive(reference, "c_freq");
     zero_velocity = reference["zero_vel_thresh"].as<double>();
     foot_radius = positive(reference, "foot_valid_radius");
     interleave_x = swing["interleave_x"].as<std::array<double, 4>>();
     interleave_y = swing["interleave_y"].as<std::array<double, 4>>();
-    near_ground_velocity = swing["dz_near_ground"].as<double>();
-    rising_proportion = swing["rising_proportion"].as<double>();
+    rising_proportion = positive(swing, "rising_proportion");
+    if (rising_proportion >= 1.0) throw std::invalid_argument("rising_proportion");
+    if (const auto x = swing["rising_x_proportion"]) {
+        const double value = x.as<double>();
+        if (!std::isfinite(value) || value < 0.0 || value > 1.0)
+            throw std::invalid_argument("rising_x_proportion");
+        rising_x_proportion = value;
+    }
+    late_search_depth_m = swing["late_search_depth_m"] ? positive(swing, "late_search_depth_m") : 0.08;
     footstep_gain = swing["k1_fsp"].as<double>();
     dt = positive(periods, "locomotion_controller");
     mpc_dt = positive(periods, "stance_controller_dt");

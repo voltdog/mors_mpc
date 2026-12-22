@@ -14,6 +14,8 @@ enum class LocomotionMode { STANDING, WALKING, RECOVERY };
 struct BodyHeightCommand {
     double world_z_m;
     double velocity_mps;
+    Eigen::Vector2d roll_pitch_rad = Eigen::Vector2d::Zero();
+    double roll_pitch_weight = 0.0; // 0 uses the standing reference, 1 locks both angles.
 };
 
 struct RobotStateSnapshot {
@@ -32,6 +34,7 @@ struct LocomotionSetpoints {
     double t_sw = 0.2;
     std::vector<double> gait_type{0.0, 0.5, 0.5, 0.0};
     double stride_height = 0.06;
+    double dz_near_ground = -0.4;
     std::optional<double> robot_cmd_received_at_s;
     LocomotionMode mode = LocomotionMode::WALKING;
 };

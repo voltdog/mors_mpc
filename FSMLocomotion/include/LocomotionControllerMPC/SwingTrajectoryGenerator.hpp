@@ -3,6 +3,8 @@
 
 #include <vector>
 #include <array>
+#include <optional>
+#include <tuple>
 #include "structs.hpp"
 
 // constexpr int R1 = 0;
@@ -20,7 +22,9 @@
 
 class SwingTrajectoryGenerator {
 public:
-    SwingTrajectoryGenerator(double sim_freq, double rising_proportion);
+    SwingTrajectoryGenerator(double sim_freq, double rising_proportion,
+                             std::optional<double> rising_x_proportion = std::nullopt,
+                             double late_search_depth_m = 0.08);
 
     void set_parameters(double t_swing, double dz_near_ground);
     void set_points(const std::vector<std::array<double, 3>>& p_start,
@@ -57,8 +61,11 @@ private:
 
     double sim_freq;
     double rising_proportion;  // fraction of swing time spent on foot lift-off
+    double xy_start_phase = 0.0, xy_end_phase = 1.0;
     double inc;
     double dz_near_ground;
+    double late_search_depth_m;
+    std::array<double, NUM_LEGS> search_depth_{};
     int cnt_stride;
 
     double tf;

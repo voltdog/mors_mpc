@@ -21,16 +21,16 @@ public:
 
     // Метод для выполнения шага
     // foot_vz - вертикальная скорость стопы в МСК на ногу (порядок r1, l1, r2, l2)
-    std::vector<int> step(const std::vector<bool>& contact_flag,
-                          const std::vector<double>& phi,
-                          const std::vector<int>& des_leg_state,
-                          const std::vector<double>& foot_vz);
+    // Состояния хранятся в цикле походки, который может отложить новый отрыв.
+    void step(const std::vector<bool>& contact_flag,
+              const std::vector<double>& phi,
+              const std::vector<int>& des_leg_state,
+              const std::vector<double>& foot_vz, std::vector<int>& state);
 
 private:
     double start_td_detecting;     // Параметр для обнаружения начала фазы
     int contact_debounce_;         // Порог дебаунса (число подряд идущих подтверждённых касаний)
     double vz_contact_thresh_;     // Порог |vz| стопы для признания касания, м/с
-    std::vector<int> state;        // Текущие состояния для каждой ноги
     std::vector<int> contact_count_; // Счётчик дебаунса на ногу
     std::vector<double> phi_pre;   // Предыдущие значения фаз
 };

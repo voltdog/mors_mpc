@@ -10,7 +10,7 @@ std::optional<std::string> ActionState::prepare(KneeScheme scheme) {
     prepared_ = false;
     const auto state = fsm.controller.robot_state();
     if (!state) return "Missing measured joint angles";
-    auto result = plan_switch_kin_sch(state->joints.position, scheme);
+    auto result = action_.plan(state->joints.position, scheme);
     if (const auto* reason = std::get_if<std::string>(&result)) return *reason;
     const auto& plan = std::get<SwitchKinSchPlan>(result);
     const auto diagnostics = fsm.safety_monitor.evaluate(state, monotonic_seconds());

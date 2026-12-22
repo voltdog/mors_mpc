@@ -107,7 +107,7 @@ std::optional<Event> LocomotionState::on_update(const LocomotionSetpoints& setpo
         // Отмена остановки прерывает накопление времени устойчивости.
         stable_since_.reset();
         fsm.controller.set_gait_params(setpoints.t_st, setpoints.t_sw, setpoints.gait_type,
-                                       setpoints.stride_height);
+                                       setpoints.stride_height, setpoints.dz_near_ground);
         fsm.controller.set_active_legs(setpoints.active_legs);
         fsm.controller.set_adaptation_type(setpoints.adaptation_type);
         if (setpoints.robot_cmd_received_at_s) {

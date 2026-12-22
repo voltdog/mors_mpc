@@ -194,13 +194,14 @@ class Bridge(Node):
         self.publish_robot_command()
 
     def gait(self, msg):
-        values = [msg.t_sw, msg.t_st, msg.stride_height, *msg.gait_offsets]
+        values = [msg.t_sw, msg.t_st, msg.stride_height, msg.dz_near_ground, *msg.gait_offsets]
         if not finite_vector(values) or msg.t_sw <= 0 or msg.t_st <= 0 or msg.stride_height < 0:
             return
         if any(not 0 <= phase < 1 for phase in msg.gait_offsets):
             return
         wire = gait_params_msg()
         wire.t_sw, wire.t_st, wire.stride_height = msg.t_sw, msg.t_st, msg.stride_height
+        wire.dz_near_ground = msg.dz_near_ground
         wire.gait_type = list(msg.gait_offsets)
         wire.standing = msg.standing  # FSM ignores this legacy field for mode selection.
         self.send('gait_params', wire)

@@ -51,8 +51,8 @@ void LocomotionControlBase::set_joints_cmd(const JointCommand&)
 }
 
 void LocomotionControlBase::set_gait_params(const double&, const double&,
-                                       const std::vector<double>&, const double&) 
-                                       {
+                                            const std::vector<double>&, const double&, const double&)
+{
     // Заглушка установки параметров походки.
 }
 

@@ -9,4 +9,4 @@ ros2lcm_bridge:
     velocity_timeout: 0.5
     legacy_services: true
     active_legs: [true, true, true, true]
-    adaptation_type: 2
+    adaptation_type: 0

@@ -32,6 +32,7 @@ public:
     void set_mpc_params(double timestep, int horizon, double friction_coeff,
                         double f_min, double f_max, VectorXd &Q, VectorXd &R);
     void set_physical_params(RobotPhysicalParams &robot_params);
+    void set_inertial_params(const Matrix3d& inertia_tensor_world);
     VectorXd get_contact_forces(const VectorXd& x0, const VectorXd& x_ref,
                                 const MatrixXd& foot_positions, const vector<int>& contact_state);
 

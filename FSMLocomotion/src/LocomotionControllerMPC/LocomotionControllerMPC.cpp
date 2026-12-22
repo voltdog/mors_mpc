@@ -5,6 +5,7 @@
 #include "ConvexMpcThread.hpp"
 #include "GaitTransition.hpp"
 #include "ReferenceGenerator.hpp"
+#include "Robot.hpp"
 #include "SwingController.hpp"
 #include "JointCommandHandoff.hpp"
 
@@ -32,8 +33,8 @@ struct GaitLoop {
           reference(cfg.dt, cfg.filter_hz, cfg.zero_velocity, cfg.foot_radius),
           swing(cfg.dt, cfg.robot.bx, cfg.robot.by, cfg.robot.l1,
                 std::hypot(cfg.robot.d1 + cfg.robot.d2 + cfg.robot.d3, cfg.robot.l2 + cfg.robot.l3),
-                cfg.interleave_x, cfg.interleave_y, cfg.near_ground_velocity,
-                cfg.rising_proportion, cfg.footstep_gain) {
+                cfg.interleave_x, cfg.interleave_y, cfg.rising_proportion, cfg.footstep_gain,
+                cfg.rising_x_proportion, cfg.late_search_depth_m) {
         scheduler.set_gait_params(cmd.t_st, cmd.t_sw, cmd.gait_type, all_stance);
         scheduler.reset();
         transition.set_gait_params(cmd.t_st, cmd.t_sw, cmd.gait_type, cmd.stride_height);
@@ -75,7 +76,12 @@ struct LocomotionControllerMPC::Impl {
         if (!std::filesystem::exists(model))
             model = std::filesystem::path(FSM_DEFAULT_CONFIG_DIR) / "../common/urdf/mors.urdf";
         wbic.configure(config.robot, config.wbic, model.string());
-        mpc.set_physical_params(config.robot);
+        inertial_model.BuildPinocchioModel(model.string());
+        auto mpc_robot = config.robot;
+        Eigen::Vector3d com_position;
+        Eigen::Matrix3d inertia_tensor;
+        inertial_model.get_inertial_params(mpc_robot.M_b, com_position, inertia_tensor);
+        mpc.set_physical_params(mpc_robot);
         mpc.set_mpc_params(config.mpc_dt, config.horizon, config.friction, config.f_min, config.f_max,
                            config.Q, config.R);
         idle_command.kd.setConstant(config.kd_idle);
@@ -123,6 +129,7 @@ struct LocomotionControllerMPC::Impl {
 
     LCMExchanger& exchange;
     VisionConfig config;
+    Robot inertial_model;
     ConvexMPCThread mpc;
     WBICThread wbic;
     std::mutex workers;
@@ -278,9 +285,11 @@ void LocomotionControllerMPC::set_standing_xy(const Eigen::Vector2d& xy) {
 }
 
 void LocomotionControllerMPC::set_gait_params(const double& stance, const double& swing,
-                                               const std::vector<double>& offsets, const double& height) {
+                                             const std::vector<double>& offsets, const double& height,
+                                             const double& dz_near_ground) {
     if (!(std::isfinite(stance) && stance > 0 && std::isfinite(swing) && swing > 0 &&
-          std::isfinite(height) && height >= 0 && offsets.size() == NUM_LEGS &&
+          std::isfinite(height) && height >= 0 && std::isfinite(dz_near_ground) &&
+          offsets.size() == NUM_LEGS &&
           std::ranges::all_of(offsets, [](double x) { return x >= 0 && x < 1; }))) return;
     std::lock_guard lock(impl_->mutex);
     auto& gait = impl_->pending.setpoints;
@@ -288,6 +297,7 @@ void LocomotionControllerMPC::set_gait_params(const double& stance, const double
     gait.t_sw = swing;
     gait.gait_type = offsets;
     gait.stride_height = height;
+    gait.dz_near_ground = dz_near_ground;
 }
 
 void LocomotionControllerMPC::set_active_legs(const std::vector<bool>& legs) {
@@ -302,7 +312,9 @@ void LocomotionControllerMPC::set_adaptation_type(const uint8_t& mode) {
 }
 
 void LocomotionControllerMPC::set_body_height_override(std::optional<BodyHeightCommand> height) {
-    if (height && (!std::isfinite(height->world_z_m) || !std::isfinite(height->velocity_mps)))
+    if (height && (!std::isfinite(height->world_z_m) || !std::isfinite(height->velocity_mps) ||
+                   !height->roll_pitch_rad.allFinite() ||
+                   !(height->roll_pitch_weight >= 0.0 && height->roll_pitch_weight <= 1.0)))
         throw std::invalid_argument("Invalid body height override");
     std::lock_guard lock(impl_->mutex);
     impl_->pending.height = height;
@@ -460,11 +472,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             std::lock_guard lock(c.mutex);
             if (!outputs_enabled() || generation != c.generation) continue;
             input.stop = c.active.stop;
-            g.scheduler.step(g.t, standing || input.stop, g.scheduled, g.phi);
-        }
-        if (input.stop) {
-            cmd.robot_cmd.lin_vel.setZero();
-            cmd.robot_cmd.ang_vel.setZero();
+            g.scheduler.step(standing || input.stop, g.scheduled, g.phi);
         }
         const auto previous = g.phase;
         std::vector<double> vz(NUM_LEGS);
@@ -473,7 +481,14 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             g.feet[i] = legs.*positions[i];
             vz[i] = (legs.*velocities[i]).z();
         }
-        g.phase = g.contacts.step(legs.contacts, g.phi, g.scheduled, vz);
+        g.contacts.step(legs.contacts, g.phi, g.scheduled, vz, g.phase);
+        const bool contact_timeout = g.scheduler.guard_liftoff(
+            std::chrono::duration<double>(now.time_since_epoch()).count(), cfg.liftoff_timeout_s,
+            cfg.mpc_dt, cmd.active_legs, previous, g.phase, g.phi);
+        if (input.stop || contact_timeout) {
+            cmd.robot_cmd.lin_vel.setZero();
+            cmd.robot_cmd.ang_vel.setZero();
+        }
         for (int i = 0; i < NUM_LEGS; ++i) {
             if (standing && !g.was_standing && input.standing_pose)
                 g.stance_feet[i] = input.standing_pose->legs.*positions[i];
@@ -500,22 +515,43 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             ref.segment<3>(3) = input.standing_pose->body.pos;
         }
         if (recovery && input.standing_xy) ref.segment<2>(3) = *input.standing_xy;
-        if (recovery || input.hold) ref.segment<6>(6).setZero();
+        if (recovery || input.hold || contact_timeout) ref.segment<6>(6).setZero();
         if (standing && input.height) {
             ref(5) = input.height->world_z_m;
             ref(11) = input.height->velocity_mps;
+            for (int axis = 0; axis < 2; ++axis)
+                ref(axis) = std::lerp(ref(axis), input.height->roll_pitch_rad(axis), input.height->roll_pitch_weight);
         }
+
+        c.inertial_model.set_state(body, state->joints.position, state->joints.velocity);
+        ConvexMPCThread::CentroidalObservation centroidal;
+        double mass;
+        c.inertial_model.get_inertial_params(mass, centroidal.com_position_world,
+                                            centroidal.inertia_tensor_world, centroidal.com_velocity_world);
+        
+        const Eigen::Quaterniond body_orientation(body.orientation_quaternion);
+        const Eigen::Quaterniond ref_orientation =
+            Eigen::AngleAxisd(ref(2), Eigen::Vector3d::UnitZ()) *
+            Eigen::AngleAxisd(ref(1), Eigen::Vector3d::UnitY()) *
+            Eigen::AngleAxisd(ref(0), Eigen::Vector3d::UnitX());
+        const Eigen::Vector3d com_offset_base =
+            body_orientation.conjugate() * (centroidal.com_position_world - body.pos);
+        // cout << com_offset_base(0) << " | " << com_offset_base(1) << " | " << com_offset_base(2) << endl; 
+        const Eigen::Vector3d com_offset_ref = ref_orientation * com_offset_base;
+        auto mpc_ref = ref;
+        mpc_ref.segment<3>(3) += com_offset_ref;
+        mpc_ref.segment<3>(9) += ref.segment<3>(6).cross(com_offset_ref);
 
         std::optional<Eigen::VectorXd> grf;
         {
             std::lock_guard lock(c.mutex);
             if (generation != c.generation || !outputs_enabled()) continue;
             c.mpc.set_gait_params(cmd.t_st, cmd.t_sw, cmd.gait_type, all_stance);
-            c.mpc.set_observation_data(body, legs, ref, yaw, true, standing || input.stop,
-                                       g.phase, g.scheduler.get_phi(), cmd.active_legs);
+            c.mpc.set_observation_data(body, legs, mpc_ref, centroidal, true, standing || input.stop,
+                                       g.phase, g.scheduler.phase(), cmd.active_legs);
             grf = c.mpc.solution();
         }
-        g.swing.set_gait_params(cmd.t_sw, cmd.t_st, cmd.stride_height);
+        g.swing.set_gait_params(cmd.t_sw, cmd.t_st, cmd.stride_height, cmd.dz_near_ground);
         auto [pos, vel, acc] = g.swing.step(g.phase, g.phi, ref(5), ref(8), ref.segment<3>(9),
                                              body.pos, body.lin_vel, body.ang_vel, yaw, g.feet);
         g.landing = g.swing.get_p_finish();
@@ -526,10 +562,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
         target.pos = ref.segment<3>(3);
         target.ang_vel = ref.segment<3>(6);
         target.lin_vel = ref.segment<3>(9);
-        const Eigen::Quaterniond q = Eigen::AngleAxisd(ref(2), Eigen::Vector3d::UnitZ()) *
-                                     Eigen::AngleAxisd(ref(1), Eigen::Vector3d::UnitY()) *
-                                     Eigen::AngleAxisd(ref(0), Eigen::Vector3d::UnitX());
-        target.orientation_quaternion = q.coeffs();
+        target.orientation_quaternion = ref_orientation.coeffs();
         for (int i = 0; i < NUM_LEGS; ++i) {
             wbc.phase_signal[i] = g.phase[i];
             wbc.active_legs[i] = cmd.active_legs[i];

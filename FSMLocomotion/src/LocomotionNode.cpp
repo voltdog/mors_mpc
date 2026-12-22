@@ -186,11 +186,14 @@ LaydownConfig load_laydown_config(const std::filesystem::path& config_path) {
     return laydown;
 }
 
-SwitchKinSchConfig load_switch_kin_sch_config(const std::filesystem::path& config_path) {
+SwitchKinSchConfig load_switch_kin_sch_config(const std::filesystem::path& config_path, const YAML::Node& robot) {
     const auto config = YAML::LoadFile((config_path / "locomotion_controller.yaml").string());
     const auto section = config["switch_kin_sch"];
     if (section && !section.IsMap()) throw std::invalid_argument("switch_kin_sch must be a mapping");
     SwitchKinSchConfig result;
+    result.thigh_m = robot["l2"].as<double>();
+    result.shank_m = robot["l3"].as<double>();
+    result.knee_threshold_rad = read_setting(section, "knee_threshold_rad", result.knee_threshold_rad);
     result.kp = read_setting(section, "kp", result.kp);
     result.kd = read_setting(section, "kd", result.kd);
     result.max_joint_speed_rad_s = read_setting(section, "max_joint_speed_rad_s", result.max_joint_speed_rad_s);
@@ -217,7 +220,7 @@ LocomotionNode::LocomotionNode(const std::filesystem::path& config_path, const Y
       fsm_(safety_monitor_, &status_, &controller_, &readiness_checker_,
            load_gait_stop_config(robot_config["fsm_locomotion"]), load_standup_config(config_path),
            load_laydown_config(config_path), load_acceleration_config(robot_config["fsm_locomotion"]),
-           load_switch_kin_sch_config(config_path))
+           load_switch_kin_sch_config(config_path, robot_config["robot_config"]))
 {
     controller_.start_thread();
     try {

@@ -65,7 +65,6 @@ ConvexMPCThread::ConvexMPCThread()
 
     en = false;
     standing = true;
-    phi0 = 0.0;
     module_dt = 0.0;
     dt = std::chrono::duration<double>::zero();
     tick_period = std::chrono::steady_clock::duration::zero();
@@ -93,13 +92,14 @@ void ConvexMPCThread::callback()
 {
     RobotData robot_state_snapshot;
     LegData leg_state_snapshot;
+    CentroidalObservation centroidal_snapshot;
     VectorXd x_ref_snapshot(13);
     vector<int> phase_signal_snapshot(4);
     vector<bool> active_legs_snapshot(NUM_LEGS, true);
     Gait gait_snapshot;
     bool en_snapshot = false;
     bool standing_snapshot = true;
-    double phi0_snapshot = 0.0;
+    SimpleGaitScheduler::Phase phase_snapshot;
 
     auto next_tick = now() + tick_period;
 
@@ -112,11 +112,12 @@ void ConvexMPCThread::callback()
             job_generation = generation;
             robot_state_snapshot = robot_state;
             leg_state_snapshot = leg_state;
+            centroidal_snapshot = centroidal;
             x_ref_snapshot = x_ref;
             en_snapshot = en;
             standing_snapshot = standing;
             phase_signal_snapshot = phase_signal;
-            phi0_snapshot = phi0;
+            phase_snapshot = gait_phase;
             active_legs_snapshot = active_legs;
             gait_snapshot = gait;
         }
@@ -130,29 +131,25 @@ void ConvexMPCThread::callback()
             gait_scheduler.set_gait_params(gait_snapshot.stance, gait_snapshot.swing,
                                            gait_snapshot.offsets, gait_snapshot.initial);
 
-            x0 << robot_state_snapshot.orientation(X),
-                  robot_state_snapshot.orientation(Y),
-                  robot_state_snapshot.orientation(Z),
-                  robot_state_snapshot.pos(X),
-                  robot_state_snapshot.pos(Y),
-                  robot_state_snapshot.pos(Z),
-                  robot_state_snapshot.ang_vel(X),
-                  robot_state_snapshot.ang_vel(Y),
-                  robot_state_snapshot.ang_vel(Z),
-                  robot_state_snapshot.lin_vel(X),
-                  robot_state_snapshot.lin_vel(Y),
-                  robot_state_snapshot.lin_vel(Z),
+            const Eigen::Quaterniond body_orientation(robot_state_snapshot.orientation_quaternion);
+            const Vector3d angular_velocity_world = body_orientation * robot_state_snapshot.ang_vel;
+            const auto& com_position = centroidal_snapshot.com_position_world;
+            x0 << robot_state_snapshot.orientation,
+                  com_position,
+                  angular_velocity_world,
+                  centroidal_snapshot.com_velocity_world,
                   -robot.g;
 
-            foot_positions.col(0) = leg_state_snapshot.r1_pos - robot_state_snapshot.pos;
-            foot_positions.col(1) = leg_state_snapshot.l1_pos - robot_state_snapshot.pos;
-            foot_positions.col(2) = leg_state_snapshot.r2_pos - robot_state_snapshot.pos;
-            foot_positions.col(3) = leg_state_snapshot.l2_pos - robot_state_snapshot.pos;
+            foot_positions.col(0) = leg_state_snapshot.r1_pos - com_position;
+            foot_positions.col(1) = leg_state_snapshot.l1_pos - com_position;
+            foot_positions.col(2) = leg_state_snapshot.r2_pos - com_position;
+            foot_positions.col(3) = leg_state_snapshot.l2_pos - com_position;
 
-            gait_scheduler.getMpcTable(phi0_snapshot, standing_snapshot,
+            gait_scheduler.getMpcTable(phase_snapshot, standing_snapshot,
                                        phase_signal_snapshot, active_legs_snapshot,
                                        gait_table);
 
+            mpc.set_inertial_params(centroidal_snapshot.inertia_tensor_world);
             const VectorXd ref_grf_local =
                 mpc.get_contact_forces(x0, x_ref_snapshot, foot_positions, gait_table);
 
@@ -230,21 +227,21 @@ void ConvexMPCThread::set_gait_params(double t_st,
 }
 
 void ConvexMPCThread::set_observation_data(const RobotData& robot_state, const LegData& leg_state, const VectorXd& x_ref,
-                        const MatrixXd& R_body, const bool& en, const bool& standing, const std::vector<int>& phase_signal,
-                        const double& phi0, const vector<bool>& active_legs)
+                        const CentroidalObservation& centroidal, const bool& en, const bool& standing,
+                        const std::vector<int>& phase_signal,
+                        const SimpleGaitScheduler::Phase& gait_phase, const vector<bool>& active_legs)
 {
-    (void)R_body;
-
     lock_guard<mutex> lock(data_mutex);
     // Весь прогноз, включая длительности фаз, относится к одному наблюдению.
     gait = pending_gait;
     this->robot_state = robot_state;
     this->leg_state = leg_state;
+    this->centroidal = centroidal;
     this->x_ref = x_ref;
     this->en = en;
     this->standing = standing;
     this->phase_signal = phase_signal;
-    this->phi0 = phi0;
+    this->gait_phase = gait_phase;
     this->active_legs = active_legs;
 }
 

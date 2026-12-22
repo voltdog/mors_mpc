@@ -86,5 +86,5 @@ fsm_locomotion:
     yaw_decel_radps2: 16.0  # ограничение замедления уставки yaw, рад/с²
   # Нормы ошибок положения и скорости в мировой плоскости XY.
   recovery_entry: {position_m: 0.01, velocity_mps: 0.06} 
-  recovery_exit_walking: {position_m: 0.007, velocity_mps: 0.05}
-  recovery_exit_standing: {position_m: 0.007, velocity_mps: 0.05}
+  recovery_exit_walking: {position_m: 0.009, velocity_mps: 0.05}
+  recovery_exit_standing: {position_m: 0.009, velocity_mps: 0.05}

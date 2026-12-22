@@ -7,6 +7,7 @@
 #include <Eigen/Dense>
 #include <vector>
 #include <array>
+#include <optional>
 #include <tuple>
 
 class SwingController {
@@ -15,9 +16,11 @@ public:
                        double max_leg_length,
                        const std::array<double, 4>& interleave_x,
                        const std::array<double, 4>& interleave_y,
-                       double dz_near_ground, double rising_proportion, double k1_fsp);
+                       double rising_proportion, double k1_fsp,
+                       std::optional<double> rising_x_proportion = std::nullopt,
+                       double late_search_depth_m = 0.08);
 
-    void set_gait_params(double t_sw, double t_st, double ref_stride_height);
+    void set_gait_params(double t_sw, double t_st, double ref_stride_height, double dz_near_ground);
     void set_heightmap(const VisionBasedMap& vision_map);
 
     std::tuple<std::vector<Eigen::Vector3d>, std::vector<Eigen::Vector3d>, std::vector<Eigen::Vector3d>>
@@ -34,7 +37,6 @@ public:
     std::vector<Eigen::Vector3d> get_p_finish() const;
 
 private:
-    double dz_near_ground;
     std::vector<int> cnt;
     std::vector<double> it_swing;
     SwingTrajectoryGenerator swing_traj_gen;
@@ -48,6 +50,7 @@ private:
     int support_leg_count;
 
     std::vector<Eigen::Vector3d> p0_b;
+    std::array<double, 4> interleave_y_;
 };
 
 #endif // SWING_LEG_CONTROLLER_HPP

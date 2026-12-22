@@ -67,6 +67,11 @@ void ConvexMPC::set_physical_params(RobotPhysicalParams &robot_params)
     
 }
 
+void ConvexMPC::set_inertial_params(const Matrix3d& inertia_tensor_world)
+{
+    inv_inertia = inertia_tensor_world.inverse();
+}
+
 void ConvexMPC::set_mpc_params(double timestep, int horizon, double friction_coeff,
     double f_min, double f_max, VectorXd &Q, VectorXd &R)
 {
@@ -138,7 +143,6 @@ void ConvexMPC::calc_AB_matrices(const VectorXd& body_rpy, const MatrixXd& foot_
 
     // calculate B
     // B (13x(num_legs*3)) contains non_zero elements only in row 6:12.
-    inv_inertia = (R_z * robot_params.I_b * R_z.transpose()).inverse();
     B_mat.setZero();
     for (int i = 0; i < num_legs; i++)
     {

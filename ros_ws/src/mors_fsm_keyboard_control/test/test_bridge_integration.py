@@ -107,7 +107,15 @@ def test_terminal_control_through_bridge(tmp_path):
         keyboard_process = start([
             sys.executable, '-m', 'mors_fsm_keyboard_control.mors_fsm_keyboard_control',
             '--ros-args', '-r', f'__ns:={namespace}', '-p', 'use_sim_time:=true'], stdin=slave)
-        wait(lambda: packets and 'FSM state: PASSIVE' in keyboard_output())
+        wait(lambda: packets and gaits and 'FSM state: PASSIVE' in keyboard_output())
+        assert packets[-1][1].cmd_pose[2] == pytest.approx(.210)
+        assert gaits[-1].t_sw == pytest.approx(.25)
+        assert gaits[-1].t_st == pytest.approx(.425)
+        assert gaits[-1].stride_height == pytest.approx(.06)
+        assert gaits[-1].dz_near_ground == pytest.approx(-.40)
+        output = keyboard_output()
+        assert 'Ctrl+Left/Right: foot Z velocity near ground +/- 0.01 m/s' in output
+        assert 'dz near ground: -0.40 m/s' in output
         os.write(master, b'\n')
         wait(lambda: len(commands) == 1 and 'command: SUCCEEDED' in keyboard_output())
         assert commands[-1].target == robot_mode_cmd_msg.STANDING
@@ -127,15 +135,19 @@ def test_terminal_control_through_bridge(tmp_path):
         pump(.55)
         assert packets[-1][1].cmd_vel == (0.,) * 6
 
-        os.write(master, b'9\x1b[A\x1b[1;5A\x1b[1;2Aqa')
+        os.write(master, b'9\x1b[A\x1b[1;5A\x1b[1;2A\x1b[1;5Dqa')
         pump(.2)
         assert packets[-1][1].cmd_vel[1] == pytest.approx(.54)
         assert packets[-1][1].cmd_vel[5] == pytest.approx(1.8)
-        assert gaits[-1].t_sw == pytest.approx(.19)
-        assert gaits[-1].stride_height == pytest.approx(.045)
+        assert gaits[-1].t_sw == pytest.approx(.26)
+        assert gaits[-1].stride_height == pytest.approx(.065)
+        assert gaits[-1].dz_near_ground == pytest.approx(-.39)
+        assert 'dz near ground: -0.39 m/s' in keyboard_output()
         assert gaits[-1].t_st == pytest.approx(.2)
         pump(.4)
-        assert packets[-1][1].cmd_pose[2] == pytest.approx(.208, abs=1e-5)
+        assert packets[-1][1].cmd_pose[2] == pytest.approx(.212, abs=1e-5)
+        os.write(master, b'\x1b[1;5C')
+        wait(lambda: gaits[-1].dz_near_ground == pytest.approx(-.40))
 
         os.write(master, b' ')
         wait(lambda: len(commands) == 3)

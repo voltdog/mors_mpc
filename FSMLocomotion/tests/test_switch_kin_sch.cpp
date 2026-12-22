@@ -21,6 +21,7 @@ void require(bool condition, const char* message) {
 }
 
 constexpr std::array schemes{KneeScheme::inside, KneeScheme::outside, KneeScheme::back, KneeScheme::front};
+constexpr double preparation_height = SwitchKinSchConfig{}.preparation_height_m;
 constexpr std::array<std::array<int, 4>, 4> knee_signs{{
     {1, -1, -1, 1}, {-1, 1, 1, -1}, {1, -1, 1, -1}, {-1, 1, -1, 1}}};
 
@@ -110,15 +111,23 @@ void all_plans_and_trajectories() {
                 const int j = 3 * leg;
                 const bool flip = (initial(j + 2) > 0.0) != (knee_signs[goal][leg] > 0);
                 require(plan.target(j) == initial(j), "Abad changed");
-                require(plan.target(j + 1) == (flip ? -initial(j + 1) : initial(j + 1)), "Hip symmetry lost");
+                auto foot = [j](const JointVector& q) {
+                    const double hip = q(j + 1), shin = hip + q(j + 2);
+                    return Eigen::Vector2d{.13 * std::cos(hip) + .1485 * std::cos(shin),
+                                           .13 * std::sin(hip) + .1485 * std::sin(shin)};
+                };
+                require(foot(plan.target).isApprox(foot(initial)), "IK changed the foot position");
                 require(plan.target(j + 2) == (flip ? -initial(j + 2) : initial(j + 2)), "Knee symmetry lost");
             }
             Controller controller;
             controller.enable_outputs();
             auto state = observation(initial);
-            state.body.pos.z() = 0.27;
+            state.body.pos.z() = preparation_height;
+            const Eigen::Vector2d initial_tilt{0.04, -0.08};
+            state.body.orientation.head<2>() = initial_tilt;
             controller.set_robot_state(state);
             SwitchKinSchConfig config;
+            config.knee_threshold_rad = (mask % 2 == 0) ? .23 : .41;
             SafetyMonitor safety(limits(), 1.0);
             SwitchKinSchAction action(controller, config);
             action.reset(plan);
@@ -142,18 +151,35 @@ void all_plans_and_trajectories() {
             }
             double now = state.received_at_s;
             require(step(now) == SwitchKinSchAction::Progress::running, "Motion finished at entry");
-            for (int i = 0; i < 20 && controller.handoffs == 0; ++i) step(now += 0.01);
-            require(controller.handoffs == 1 && controller.joints.position.isApprox(initial), "Entry pose lost");
-            step(now);
-            require(controller.joint_commands == 1, "Duplicate telemetry advanced action");
-            for (int i = 0; i < 3; ++i) step(now += 0.01);
-            require(controller.joint_commands == 1, "Motion started before joint handoff completed");
-            controller.joint_ready = true;
-            step(now += 0.01);
-            JointVector from = initial;
+            int handoffs = 0;
             for (int pair = 0; pair < 2; ++pair) {
-                JointVector target = plan.target;
-                if (pair == 0) target.tail<6>() = initial.tail<6>();
+                const int start_joint = 6 * pair;
+                if (initial.segment<6>(start_joint) == plan.target.segment<6>(start_joint)) continue;
+                const double direction = pair == 0 ? -1.0 : 1.0;
+                const double pitch = state.body.orientation.y();
+                for (int i = 0; i < 25; ++i) step(now += 0.01);
+                require(controller.height && (controller.height->roll_pitch_rad.y() - pitch) * direction > 0.0,
+                        "Pitch command did not extend the selected pair");
+                require(controller.handoffs == handoffs, "Took over before knee extension");
+                state.body.orientation.y() = controller.height->roll_pitch_rad.y();
+                auto& q = state.joints.position;
+                q(start_joint + 2) = std::copysign(config.knee_threshold_rad - .01, q(start_joint + 2));
+                step(now += .01);
+                require(controller.handoffs == handoffs, "Only one knee reached the threshold");
+                q(start_joint + 5) = std::copysign(config.knee_threshold_rad, q(start_joint + 5));
+                const JointVector from = q;
+                JointVector target = from;
+                target.segment<6>(start_joint) = std::get<SwitchKinSchPlan>(
+                    action.plan(q, schemes[goal])).target.segment<6>(start_joint);
+                step(now += .01);
+                require(controller.handoffs == ++handoffs && controller.joints.position.isApprox(from),
+                        "Entry pose lost");
+                const int commands = controller.joint_commands;
+                step(now);
+                for (int i = 0; i < 3; ++i) step(now += 0.01);
+                require(controller.joint_commands == commands, "Started before joint handoff completed");
+                controller.joint_ready = true;
+                step(now += 0.01);
                 const JointVector delta = target - from;
                 const double duration = 1.5 * delta.cwiseAbs().maxCoeff() / config.max_joint_speed_rad_s;
                 const double start = now;
@@ -172,30 +198,42 @@ void all_plans_and_trajectories() {
                             "Joint speed limit exceeded");
                     require(cmd.kp.isConstant(config.kp) && cmd.kd.isConstant(config.kd), "Action gains changed");
                     for (int leg = 0; leg < 4; ++leg) {
-                        if (initial(3 * leg + 2) == plan.target(3 * leg + 2)) {
-                            require(cmd.position.segment<3>(3 * leg).isApprox(initial.segment<3>(3 * leg)),
+                        if (from(3 * leg + 2) == target(3 * leg + 2)) {
+                            require(cmd.position.segment<3>(3 * leg).isApprox(from.segment<3>(3 * leg)),
                                     "Correctly oriented leg moved");
                         }
                     }
                 }
                 require(controller.joints.position.isApprox(target) && controller.joints.velocity.isZero(0.0),
                         "Pair endpoint was not published at rest");
-                from = target;
+                for (int i = 0; i < 15; ++i) step(now += .01);
+                require(controller.handoffs == handoffs, "Returned without measured knee reversal");
+                q = target;
+                for (int i = 0; i < 20 && controller.handoffs == handoffs; ++i) step(now += .01);
+                require(controller.handoffs == ++handoffs && controller.source() == Controller::robot_input,
+                        "Robot handoff missing");
+                require(controller.height && controller.height->roll_pitch_rad.isApprox(state.body.orientation.head<2>())
+                        && controller.height->roll_pitch_weight == 1.0, "Measured tilt lost at handoff");
+                require(step(now += 0.01) == SwitchKinSchAction::Progress::running, "Did not wait for WBIC");
+                controller.robot_ready = true;
+                step(now += .01);
             }
-            step(now += 0.01);
-            require(controller.handoffs == 2 && controller.source() == Controller::robot_input,
-                    "Robot handoff missing");
-            require(step(now += 0.01) == SwitchKinSchAction::Progress::running, "Did not wait for WBIC readiness");
-            controller.robot_ready = true;
             bool finished = false;
+            double weight = 1.0;
+            bool blended = false;
             for (int i = 0; i < 500 && !finished; ++i) {
                 if (controller.height) {
+                    const double next = controller.height->roll_pitch_weight;
+                    require(next >= 0.0 && next <= weight, "Tilt lock resumed during restoration");
+                    blended |= next > 0.0 && next < 1.0;
+                    weight = next;
                     state.body.pos.z() = controller.height->world_z_m;
                     state.body.lin_vel.z() = controller.height->velocity_mps;
                 }
                 finished = step(now += 0.01) == SwitchKinSchAction::Progress::finished;
             }
             require(finished && !controller.height, "Return height did not settle or override leaked");
+            require(blended && weight == 0.0, "Tilt lock was not released smoothly");
             require(std::abs(state.body.pos.z() - setpoints.robot_cmd.pos.z()) < 0.005 &&
                     controller.body.pos.isApprox(setpoints.robot_cmd.pos) && controller.body.lin_vel.isZero() &&
                     controller.body.ang_vel.isZero(), "Standing command not restored");
@@ -206,7 +244,7 @@ void all_plans_and_trajectories() {
             const auto initial = pose(scheme_mask(source));
             const auto first = std::get<SwitchKinSchPlan>(plan_switch_kin_sch(initial, goal));
             const auto back = std::get<SwitchKinSchPlan>(plan_switch_kin_sch(first.target, schemes[source]));
-            require(back.target == initial, "Round trip changed measured angle magnitudes");
+            require(back.target.isApprox(initial), "Round trip changed measured angle magnitudes");
         }
     }
 }
@@ -227,7 +265,17 @@ struct Fixture {
     }
     void tick() {
         state.received_at_s += 0.025;
+        if (track_joints && controller.source() == Controller::joints_input)
+            state.joints.position = controller.joints.position;
         if (track_height && controller.height) {
+            state.body.orientation.head<2>() = controller.height->roll_pitch_rad;
+            const double pitch = state.body.orientation.y();
+            if (track_tilt && std::abs(pitch) > .05) {
+                for (int knee : {2, 5}) {
+                    auto& q = state.joints.position(knee + (pitch > 0 ? 6 : 0));
+                    q = std::copysign(.2, q);
+                }
+            }
             state.body.pos.z() = controller.height->world_z_m;
             state.body.lin_vel.z() = controller.height->velocity_mps;
         }
@@ -240,7 +288,7 @@ struct Fixture {
     RobotFSM fsm;
     RobotStateSnapshot state;
     LocomotionSetpoints setpoints;
-    bool track_height = true;
+    bool track_height = true, track_tilt = true, track_joints = true;
 };
 
 void fsm_guards_and_completion() {
@@ -260,13 +308,16 @@ void fsm_guards_and_completion() {
     require(!test.fsm.handle_event(Event::START_STANDING), "Action exited early");
     require(!test.fsm.request_state(StateID::IDLE), "Mode change accepted during action");
     for (int i = 0; i < 1500 && test.controller.handoffs < 2; ++i) {
-        if (test.controller.handoffs == 1) test.controller.joint_ready = true;
+        test.controller.joint_ready = true;
         test.tick();
     }
     require(test.controller.handoffs == 2 && test.fsm.state_id == StateID::ACTION, "Return handoff not awaited");
     require(test.controller.holds > 0, "Missing external command did not hold measured pose");
     test.controller.robot_ready = true;
-    for (int i = 0; i < 200 && test.fsm.state_id == StateID::ACTION; ++i) test.tick();
+    for (int i = 0; i < 500 && test.fsm.state_id == StateID::ACTION; ++i) {
+        test.controller.robot_ready = test.controller.joint_ready = true;
+        test.tick();
+    }
     require(test.fsm.state_id == StateID::STANDING && test.controller.source() == Controller::robot_input,
             "Normal completion did not return to robot_input/STANDING");
     Fixture noop;
@@ -295,7 +346,8 @@ void invalid_input() {
     for (auto field : {&SwitchKinSchConfig::kp, &SwitchKinSchConfig::kd,
                        &SwitchKinSchConfig::max_joint_speed_rad_s, &SwitchKinSchConfig::handoff_s,
                        &SwitchKinSchConfig::preparation_height_m, &SwitchKinSchConfig::max_body_height_speed_mps,
-                       &SwitchKinSchConfig::height_motion_min_s}) {
+                       &SwitchKinSchConfig::height_motion_min_s, &SwitchKinSchConfig::knee_threshold_rad,
+                       &SwitchKinSchConfig::thigh_m, &SwitchKinSchConfig::shank_m}) {
         for (double value : {0.0, -1.0, std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
             if (field == &SwitchKinSchConfig::kd && value == 0.0) continue;
             auto config = SwitchKinSchConfig{};
@@ -313,23 +365,21 @@ void faults_at_each_phase() {
         for (int fault = 0; fault < 4; ++fault) {
             Fixture test;
             require(!test.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start fault test");
-            const auto target = std::get<SwitchKinSchPlan>(plan_switch_kin_sch(
-                test.state.joints.position, KneeScheme::outside)).target;
             bool reached = false;
             for (int i = 0; i < 1500; ++i) {
                 test.tick();
                 const auto& c = test.controller;
-                reached = phase == 0 ? c.handoffs == 0 && c.height && c.height->velocity_mps > 0.01
-                    : phase == 1 ? c.handoffs == 0 && c.height && c.height->world_z_m == 0.27 && c.height->velocity_mps == 0.0
+                reached = phase == 0 ? c.handoffs == 0 && c.height && c.height->velocity_mps > 0.001
+                    : phase == 1 ? c.handoffs == 0 && c.height && c.height->world_z_m == preparation_height && c.height->velocity_mps == 0.0
                     : phase == 2 ? c.handoffs == 1
                     : phase == 3 ? c.joints.velocity.head<6>().norm() > 0.01
-                    : phase == 4 ? c.joints.position.head<6>().isApprox(target.head<6>()) && c.joints.velocity.tail<6>().norm() > 0.01
+                    : phase == 4 ? c.handoffs == 3 && c.joints.velocity.tail<6>().norm() > 0.01
                     : phase == 5 ? c.handoffs == 2
-                    : phase == 6 ? c.handoffs == 2 && c.height && c.height->velocity_mps < -0.01
-                    : c.handoffs == 2 && c.height && c.height->world_z_m == 0.20 && c.height->velocity_mps == 0.0;
+                    : phase == 6 ? c.handoffs == 4 && c.height && c.height->velocity_mps < -0.001
+                    : c.handoffs == 4 && c.height && c.height->world_z_m == 0.20 && c.height->velocity_mps == 0.0;
                 if (reached) break;
                 test.controller.joint_ready = true;
-                if (phase >= 6 && test.controller.handoffs == 2) test.controller.robot_ready = true;
+                test.controller.robot_ready = true;
             }
             require(reached, "Fault test phase not reached");
             const int commands = test.controller.joint_commands + test.controller.robot_commands + test.controller.holds;
@@ -355,6 +405,8 @@ void height_profiles_and_gates() {
             auto state = observation(pose(scheme_mask(2)));
             state.received_at_s = 0.0;
             state.body.pos.z() = start_z;
+            const Eigen::Vector2d tilt{0.01, -0.04};
+            state.body.orientation.head<2>() = tilt;
             for (auto foot : {&LegData::r1_pos, &LegData::l1_pos, &LegData::r2_pos, &LegData::l2_pos})
                 (state.legs.*foot).z() = 0.04;
             controller.set_robot_state(state);
@@ -364,7 +416,7 @@ void height_profiles_and_gates() {
             SafetyMonitor safety(limits(), 1.0);
             LocomotionSetpoints setpoints;
             setpoints.adaptation_type = adaptation;
-            const double target = config.preparation_height_m + (adaptation == NOADAPT ? 0.0 : 0.04);
+            const double target = config.preparation_height_m + 0.04;
             const double duration = std::max(config.height_motion_min_s,
                 1.5 * std::abs(target - start_z) / config.max_body_height_speed_mps);
             for (double u : {0.0, 0.25, 0.5, 0.75, 1.0}) {
@@ -376,6 +428,9 @@ void height_profiles_and_gates() {
                 const double v = 6.0 * u * (1.0 - u) * (target - start_z) / duration;
                 require(controller.height && std::abs(controller.height->world_z_m - z) < 1e-12 &&
                         std::abs(controller.height->velocity_mps - v) < 1e-12, "Wrong body cubic position or velocity");
+                require(controller.height->roll_pitch_rad.isApprox(tilt) && controller.height->roll_pitch_weight == 1.0,
+                        "Preparation did not hold the initial roll and pitch");
+                state.body.orientation.head<2>().setZero();
                 require(std::abs(v) <= config.max_body_height_speed_mps + 1e-12 && controller.handoffs == 0,
                         "Exceeded body speed or switched before measured height reached target");
             }
@@ -409,6 +464,35 @@ void height_profiles_and_gates() {
             "Height motion ignored lost support");
 }
 
+void knee_feedback_timeouts() {
+    Fixture crossed;
+    crossed.track_tilt = false;
+    require(!crossed.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start early crossing test");
+    for (int i = 0; i < 150 && (!crossed.controller.height || crossed.controller.height->roll_pitch_rad.y() >= -.05); ++i)
+        crossed.tick();
+    require(crossed.controller.height && crossed.controller.height->roll_pitch_rad.x() > 0.0,
+            "Roll correction did not raise the more flexed left leg");
+    crossed.state.joints.position(2) = -.01;
+    crossed.tick();
+    require(crossed.fsm.state_id == StateID::FAILURE && crossed.controller.handoffs == 0 &&
+            crossed.safety.fault()->code == "SWITCH_KIN_SCH_KNEE", "Premature knee reversal went unnoticed");
+
+    for (bool track_tilt : {false, true}) {
+        Fixture test;
+        test.track_tilt = track_tilt;
+        test.track_joints = false;
+        require(!test.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start feedback test");
+        for (int i = 0; i < 500 && test.fsm.state_id == StateID::ACTION; ++i) {
+            test.controller.joint_ready = true;
+            test.tick();
+        }
+        require(test.fsm.state_id == StateID::FAILURE && test.controller.handoffs == (track_tilt ? 1 : 0),
+                "Action proceeded without measured knee feedback");
+        require(test.safety.fault()->code == (track_tilt ? "SWITCH_KIN_SCH_KNEE" : "SWITCH_KIN_SCH_TILT_TIMEOUT"),
+                "Unexpected feedback timeout");
+    }
+}
+
 void replan_and_latest_height() {
     Fixture test;
     test.setpoints.robot_cmd_received_at_s = test.state.received_at_s;
@@ -416,10 +500,13 @@ void replan_and_latest_height() {
     test.setpoints.robot_cmd.pos.z() = .20;
     for (auto foot : {&LegData::r1_pos, &LegData::l1_pos, &LegData::r2_pos, &LegData::l2_pos})
         (test.state.legs.*foot).z() = .04;
-    const JointVector raised = 0.75 * test.state.joints.position;
-    require(!test.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start replanning test");
+    JointVector raised = 0.75 * test.state.joints.position;
+    raised(2) = .2;
+    raised(5) = -.2;
+    require(!test.fsm.start_switch_kinematics(KneeScheme::front), "Cannot start replanning test");
     for (int i = 0; i < 200 && test.controller.handoffs == 0; ++i) {
-        if (test.controller.height && test.controller.height->world_z_m == .27) test.state.joints.position = raised;
+        if (test.controller.height && test.controller.height->world_z_m == preparation_height + .04)
+            test.state.joints.position = raised;
         test.tick();
     }
     require(test.controller.handoffs == 1 && test.controller.joints.position.isApprox(raised),
@@ -429,8 +516,8 @@ void replan_and_latest_height() {
         test.controller.joint_ready = true;
         test.tick();
     }
-    const auto target = std::get<SwitchKinSchPlan>(plan_switch_kin_sch(raised, KneeScheme::outside)).target;
-    require(test.controller.joints.position.isApprox(target), "Raised joint target was not mirrored");
+    const auto target = std::get<SwitchKinSchPlan>(plan_switch_kin_sch(raised, KneeScheme::front)).target;
+    require(test.controller.joints.position.isApprox(target), "Raised joint target was not recomputed");
     test.controller.robot_ready = true;
     bool updated = false, reached_old_target = false;
     for (int i = 0; i < 400 && test.fsm.state_id == StateID::ACTION; ++i) {
@@ -452,12 +539,12 @@ void replan_and_latest_height() {
     }
 
     auto asymmetric = limits();
-    asymmetric[1].second = JointLimits{-3.1, .6};
+    asymmetric[1].second = JointLimits{-3.1, .75};
     Fixture invalid_target(std::move(asymmetric));
     require(!invalid_target.fsm.start_switch_kinematics(KneeScheme::outside), "Initial target should be valid");
     for (int i = 0; i < 250 && invalid_target.fsm.state_id == StateID::ACTION; ++i) {
-        if (invalid_target.controller.height && invalid_target.controller.height->world_z_m == .27)
-            invalid_target.state.joints.position(1) = -.8;
+        if (invalid_target.controller.height && invalid_target.controller.height->world_z_m == preparation_height)
+            invalid_target.state.joints.position(1) = -.3;
         invalid_target.tick();
     }
     require(invalid_target.fsm.state_id == StateID::FAILURE && invalid_target.controller.handoffs == 0 &&
@@ -477,8 +564,8 @@ void return_height_reference_and_invalid_state() {
             if (has_command) test.setpoints.robot_cmd_received_at_s = test.state.received_at_s;
             require(!test.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start return reference test");
             for (int i = 0; i < 1500 && test.fsm.state_id == StateID::ACTION; ++i) {
-                if (test.controller.handoffs == 1) test.controller.joint_ready = true;
-                if (test.controller.handoffs == 2) test.controller.robot_ready = true;
+                test.controller.joint_ready = true;
+                test.controller.robot_ready = true;
                 test.tick();
             }
             const double expected = has_command ? .21 + (adaptation == NOADAPT ? 0.0 : .04) : .24;
@@ -486,12 +573,13 @@ void return_height_reference_and_invalid_state() {
                     std::abs(test.state.body.pos.z() - expected) < .005, "Wrong return height reference");
         }
     }
-    for (int invalid = 0; invalid < 3; ++invalid) {
+    for (int invalid = 0; invalid < 4; ++invalid) {
         Fixture test;
         require(!test.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start invalid state test");
         if (invalid == 0) test.setpoints.adaptation_type = 255;
         if (invalid == 1) test.state.legs.r1_pos.z() = std::numeric_limits<double>::quiet_NaN();
         if (invalid == 2) test.state.body.lin_vel.z() = std::numeric_limits<double>::quiet_NaN();
+        if (invalid == 3) test.state.body.orientation.y() = std::numeric_limits<double>::quiet_NaN();
         test.tick();
         require(test.fsm.state_id == StateID::FAILURE && !test.controller.height,
                 "Invalid height observation was not safely rejected");
@@ -596,6 +684,7 @@ int main() {
         fsm_guards_and_completion();
         invalid_input();
         height_profiles_and_gates();
+        knee_feedback_timeouts();
         replan_and_latest_height();
         return_height_reference_and_invalid_state();
         faults_at_each_phase();

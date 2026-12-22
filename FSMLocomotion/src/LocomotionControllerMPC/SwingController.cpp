@@ -1,15 +1,17 @@
 #include "SwingController.hpp"
 #include <Eigen/LU>  // For inverse
 #include <algorithm>
+#include <cmath>
 
 SwingController::SwingController(double timestep, double bx, double by, double l1,
                                        double max_leg_length,
                                        const std::array<double, 4>& interleave_x,
                                        const std::array<double, 4>& interleave_y,
-                                       double dz_near_ground, double rising_proportion, double k1_fsp)
-    : dz_near_ground(dz_near_ground), cnt(4, -1), it_swing(4, 0.0), swing_traj_gen(1.0 / timestep, rising_proportion),
+                                       double rising_proportion, double k1_fsp,
+                                       std::optional<double> rising_x_proportion, double late_search_depth_m)
+    : cnt(4, -1), it_swing(4, 0.0), swing_traj_gen(1.0 / timestep, rising_proportion, rising_x_proportion, late_search_depth_m),
       pre_phase_signal(4, STANCE), p_start(4), p_rise(4), p_finish(4), d_p_start(4, {0.0, 0.0, 0.0}),
-      step_planner(4), p0_b(4)
+      step_planner(4), p0_b(4), interleave_y_(interleave_y)
 {
     for (int i = 0; i < 4; ++i) {
         step_planner[i] = FootStepPlanner();
@@ -32,7 +34,7 @@ SwingController::SwingController(double timestep, double bx, double by, double l
     p0_b[L2] = Eigen::Vector3d(-(bx + l1),  by, 0.0);
 }
 
-void SwingController::set_gait_params(double t_sw, double t_st, double ref_stride_height) {
+void SwingController::set_gait_params(double t_sw, double t_st, double ref_stride_height, double dz_near_ground) {
     this->t_sw = t_sw;
     this->t_st = t_st;
     this->ref_stride_height = ref_stride_height;
@@ -89,20 +91,25 @@ SwingController::step(const std::vector<int>& phase_signal,
             
             Eigen::Vector3d p_hip = Eigen::Vector3d(base_pos(X), base_pos(Y), base_pos(Z)) + R_body * p0_b[i];
 
-            double max_rise_z = p_hip(Z) - 0.03;//  + ref_body_height - 0.05; //
+            constexpr double h0 = 0.15;
+            const double max_rise_z = p_hip(Z) - h0;
             double p_rise_z = 0.0;
             if ((p_finish[i][Z] - p_start[i][Z]) > 0) {
                 p_rise_z = p_finish[i][Z] + ref_stride_height + abs(p_finish[i][Z] - p_start[i][Z]) * 0.2;
             } else {
                 p_rise_z = p_start[i][Z] + ref_stride_height;
             }
-            p_rise_z = std::min(p_rise_z, max_rise_z); 
-
-            p_rise[i] = {{
-                p_start[i][X] + 0.5 * (p_finish[i][X] - p_start[i][X]),
-                p_start[i][Y] + 0.5 * (p_finish[i][Y] - p_start[i][Y]),
-                p_rise_z
-            }};
+            double dy = 0.0;
+            if (p_rise_z > max_rise_z) {
+                p_rise_z = std::min(p_rise_z, p_hip(Z));
+                const double h = p_hip(Z) - p_rise_z;
+                const double y0 = std::abs(interleave_y_[i]);
+                // Preserve the nominal YZ radius about the abduction axis at the apex.
+                dy = std::sqrt(y0 * y0 + h0 * h0 - h * h) - y0;
+                if (i == R1 || i == R2) dy = -dy;
+            }
+            // XY is the world-frame offset from the nominal swing, Z is absolute.
+            p_rise[i] = {{dy * R_body(X, Y), dy * R_body(Y, Y), p_rise_z}};
 
             it_swing[i] = phi_cur[i] * t_sw;
             cnt[i] += 1;
@@ -115,7 +122,6 @@ SwingController::step(const std::vector<int>& phase_signal,
     }
 
 
-    swing_traj_gen.set_parameters(t_sw, dz_near_ground);
     swing_traj_gen.set_points(p_start, p_rise, p_finish, d_p_start);
     auto [x_ref_global, d_p_ref, dd_p_ref] = swing_traj_gen.step(it_swing, cnt, phase_signal);
 

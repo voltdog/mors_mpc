@@ -22,6 +22,12 @@ using namespace std;
  
 class ConvexMPCThread{
 public:
+    struct CentroidalObservation {
+        Vector3d com_position_world = Vector3d::Zero();
+        Vector3d com_velocity_world = Vector3d::Zero();
+        Matrix3d inertia_tensor_world = Matrix3d::Zero();
+    };
+
     ConvexMPCThread();
     ~ConvexMPCThread();
     auto now();
@@ -38,8 +44,9 @@ public:
                         const std::vector<double>& phase_offsets,
                         const std::vector<int>& phase_init);
     void set_observation_data(const RobotData& robot_state, const LegData& leg_state, const VectorXd& x_ref,
-                        const MatrixXd& R_body, const bool& en, const bool& standing, const std::vector<int>& phase_signal,
-                        const double& phi0, const vector<bool>& active_legs);
+                        const CentroidalObservation& centroidal, const bool& en, const bool& standing,
+                        const std::vector<int>& phase_signal,
+                        const SimpleGaitScheduler::Phase& gait_phase, const vector<bool>& active_legs);
     VectorXd get_ref_grf();
     std::optional<VectorXd> solution();
     void reset();
@@ -50,11 +57,12 @@ private:
 
     RobotData robot_state;
     LegData leg_state;
+    CentroidalObservation centroidal;
     VectorXd x_ref;
     bool en;
     bool standing;
     std::vector<int> phase_signal;
-    double phi0;
+    SimpleGaitScheduler::Phase gait_phase;
 
     VectorXd ref_grf;
 

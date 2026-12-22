@@ -1,7 +1,8 @@
-"""Headless MuJoCo + real FSM/MPC comparison of preparation heights.
+"""Headless MuJoCo + real FSM/MPC comparison of preparation heights and knee thresholds.
 
 Run with .mpc_venv/bin/python and the fsm_locomotion_node executable as argument.
-Ground-truth MuJoCo observations replace the estimator; all LCM ports are isolated.
+Ground-truth MuJoCo observations replace the estimator. All LCM ports are isolated.
+To exercise every directed transition once, use --frequency 1000 --goals 1 0 2 3 1 2 0 3 2 1 3 0.
 """
 import argparse
 import json
@@ -26,13 +27,13 @@ from additional.mjcf import load_mjmodel
 from additional.motor_accurate import MotorModel
 
 
-def run(binary, height, bindings, adaptation):
+def run(binary, height, bindings, adaptation, frequency=None, threshold=None, goals=None):
     sys.path.insert(0, str(bindings))
     from mors_msgs import robot_state_msg, robot_mode_cmd_msg as Cmd, robot_mode_state_msg as State
     from mors_msgs import robot_mode_result_msg as Result, servo_cmd_msg, robot_cmd_msg
     sys.path.pop(0)
     model = load_mjmodel(str(ROOT / 'Simulator/MJCF/mors.xml'), scene='flat')
-    model.opt.timestep = .002
+    model.opt.timestep = 1.0 / frequency if frequency else .002
     data = mujoco.MjData(model)
     legs = ('R1', 'L1', 'R2', 'L2')
     joints = [model.joint(f'{joint}_joint_{leg}').id for leg in legs for joint in ('abad', 'hip', 'knee')]
@@ -50,7 +51,7 @@ def run(binary, height, bindings, adaptation):
     mode = None
     results = []
     metrics = None
-    peak_pitch = 0.
+    peak_roll = peak_pitch = 0.
     minimum_z = math.inf
     knee_time = 0.
     stage = 'standup'
@@ -62,6 +63,10 @@ def run(binary, height, bindings, adaptation):
         shutil.copytree(ROOT / 'config', config, dirs_exist_ok=True)
         settings = yaml.safe_load((config / 'locomotion_controller.yaml').read_text())
         settings['switch_kin_sch']['preparation_height_m'] = height
+        if threshold is not None:
+            settings['switch_kin_sch']['knee_threshold_rad'] = threshold
+        report = dict(preparation_height_m=height, adaptation_type=adaptation, physics_hz=1 / model.opt.timestep,
+                      knee_threshold_rad=settings['switch_kin_sch']['knee_threshold_rad'])
         (config / 'locomotion_controller.yaml').write_text(yaml.safe_dump(settings))
         channels = yaml.safe_load((config / 'channels.yaml').read_text())
         robot = yaml.safe_load((config / 'robot.yaml').read_text())['robot_config']
@@ -86,11 +91,12 @@ def run(binary, height, bindings, adaptation):
         with subprocess.Popen([str(binary)], env=env, stdout=log, stderr=log) as process:
             try:
                 def tick():
-                    nonlocal next_tick, last_observation, peak_pitch, minimum_z, knee_time
+                    nonlocal next_tick, last_observation, peak_roll, peak_pitch, minimum_z, knee_time
+                    nonlocal max_foot_shift, lost_contact, max_pitch_rate
                     delay = next_tick - time.monotonic()
                     if delay > 0:
                         time.sleep(delay)
-                    next_tick = max(next_tick + .002, time.monotonic())
+                    next_tick = max(next_tick + model.opt.timestep, time.monotonic())
                     for _ in range(128):
                         if not bus.handle_timeout(0):
                             break
@@ -116,20 +122,27 @@ def run(binary, height, bindings, adaptation):
                         if 0 in bodies:
                             ground_bodies.update(bodies)
                     rotation = data.xmat[base].reshape(3, 3)
+                    roll = math.atan2(rotation[2, 1], rotation[2, 2])
                     pitch = math.asin(float(np.clip(-rotation[2, 0], -1., 1.)))
                     if metrics is not None:
+                        peak_roll = max(peak_roll, abs(roll))
                         peak_pitch = max(peak_pitch, abs(pitch))
                         minimum_z = min(minimum_z, float(data.xpos[base, 2]))
+                        pitch_rate = math.cos(roll) * data.qvel[4] - math.sin(roll) * data.qvel[5]
+                        max_pitch_rate = max(max_pitch_rate, abs(float(pitch_rate)))
+                        shift = np.linalg.norm(data.xpos[feet, :2] - initial_feet, axis=1)
+                        max_foot_shift = max(max_foot_shift, float(shift.max()))
+                        if not ground_bodies.issuperset(feet):
+                            lost_contact += model.opt.timestep
                         if knees & ground_bodies:
                             knee_time += model.opt.timestep
                     now = time.monotonic()
-                    if now - last_observation >= .004:
+                    if frequency or now - last_observation >= .004:
                         state = robot_state_msg()
                         state.body.position = data.xpos[base].tolist()
                         quat = data.xquat[base]
                         state.body.orientation_quaternion = [*quat[1:], quat[0]]
-                        state.body.orientation_euler = [math.atan2(rotation[2, 1], rotation[2, 2]), pitch,
-                                                        math.atan2(rotation[1, 0], rotation[0, 0])]
+                        state.body.orientation_euler = [roll, pitch, math.atan2(rotation[1, 0], rotation[0, 0])]
                         state.body.lin_vel = data.qvel[:3].tolist()
                         state.body.ang_vel = data.qvel[3:6].tolist()
                         state.joints.position = data.qpos[iq].tolist()
@@ -172,19 +185,33 @@ def run(binary, height, bindings, adaptation):
                 pose.active_legs = [True] * 4
                 bus.publish(channels['robot_cmd'], pose.encode())
                 command(Cmd.SET_MODE, Cmd.STANDING, timeout=30.)
-                stage = '>< -> <<'
-                command(Cmd.START_ACTION, Cmd.CHANGE_KINEMATICS, Cmd.KNEE_BACK)
                 metrics = []
-                for goal, label in ((Cmd.KNEE_OUTSIDE, '<< -> <>'), (Cmd.KNEE_BACK, '<> -> <<')):
-                    stage = label
-                    peak_pitch, minimum_z, knee_time = 0., math.inf, 0.
+                signs = {Cmd.KNEE_INSIDE: [1, -1, -1, 1], Cmd.KNEE_OUTSIDE: [-1, 1, 1, -1],
+                         Cmd.KNEE_BACK: [1, -1, 1, -1], Cmd.KNEE_FRONT: [-1, 1, -1, 1]}
+                names = {Cmd.KNEE_INSIDE: 'inside', Cmd.KNEE_OUTSIDE: 'outside',
+                         Cmd.KNEE_BACK: 'back', Cmd.KNEE_FRONT: 'front'}
+                previous = Cmd.KNEE_INSIDE
+                for goal in goals or [Cmd.KNEE_BACK, Cmd.KNEE_OUTSIDE, Cmd.KNEE_BACK, Cmd.KNEE_FRONT]:
+                    stage = f'{names[previous]} -> {names[goal]}'
+                    peak_roll, peak_pitch, minimum_z, knee_time = 0., 0., math.inf, 0.
+                    max_foot_shift = lost_contact = max_pitch_rate = 0.
+                    initial_feet = data.xpos[feet, :2].copy()
+                    start = time.monotonic()
                     command(Cmd.START_ACTION, Cmd.CHANGE_KINEMATICS, goal)
-                    metrics.append(dict(transition=label, max_abs_pitch_rad=round(peak_pitch, 4),
-                                        min_body_z_m=round(minimum_z, 4), knee_ground_contact_s=round(knee_time, 3)))
-                return dict(preparation_height_m=height, adaptation_type=adaptation, transitions=metrics)
+                    if not np.array_equal(np.sign(data.qpos[iq[2::3]]), signs[goal]):
+                        raise RuntimeError('Unexpected final knee directions')
+                    metrics.append(dict(transition=stage, duration_s=round(time.monotonic() - start, 3),
+                                        final_z_m=round(float(data.xpos[base, 2]), 4),
+                                        max_abs_roll_rad=round(peak_roll, 4), max_abs_pitch_rad=round(peak_pitch, 4),
+                                        max_pitch_rate_rad_s=round(max_pitch_rate, 4),
+                                        min_body_z_m=round(minimum_z, 4), knee_ground_contact_s=round(knee_time, 3),
+                                        lost_contact_s=round(lost_contact, 3), max_foot_shift_m=round(max_foot_shift, 5)))
+                    previous = goal
+                return dict(report, transitions=metrics)
             except RuntimeError as error:
-                return dict(preparation_height_m=height, adaptation_type=adaptation, error=str(error),
-                            stage=stage, max_abs_pitch_rad=round(peak_pitch, 4), knee_ground_contact_s=round(knee_time, 3),
+                return dict(report, error=str(error), transitions=metrics, stage=stage,
+                            max_abs_roll_rad=round(peak_roll, 4), max_abs_pitch_rad=round(peak_pitch, 4),
+                            knee_ground_contact_s=round(knee_time, 3),
                             body_z_m=float(data.xpos[base, 2]), joints=data.qpos[iq].tolist())
             finally:
                 process.terminate()
@@ -194,13 +221,20 @@ def run(binary, height, bindings, adaptation):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
-    parser.add_argument('--heights', nargs='+', type=float, default=[.20, .27])
+    parser.add_argument('--heights', nargs='+', type=float, default=[.21])
+    parser.add_argument('--thresholds', nargs='+', type=float, default=[None], help='Knee thresholds in radians')
+    parser.add_argument('--goals', nargs='+', type=int, choices=range(4),
+                        help='Sequence of schemes: 0 inside, 1 outside, 2 back, 3 front')
     parser.add_argument('--adaptation', type=int, choices=[0, 1, 2], default=2)
+    parser.add_argument('--frequency', type=int, help='Physics and state publication rate in Hz, as in mors_simulator')
     args = parser.parse_args()
+    if args.frequency is not None and args.frequency <= 0:
+        parser.error('--frequency must be positive')
     with tempfile.TemporaryDirectory() as directory:
         subprocess.run(['lcm-gen', '-p', '--ppath', directory,
                         *map(str, sorted((ROOT / 'lcm_msgs').glob('*.lcm')))], check=True)
-        report = [run(args.binary.resolve(), height, Path(directory), args.adaptation) for height in args.heights]
+        report = [run(args.binary.resolve(), height, Path(directory), args.adaptation, args.frequency, threshold, args.goals)
+                  for height in args.heights for threshold in args.thresholds]
         print(json.dumps(report, indent=2))
 
 

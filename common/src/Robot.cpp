@@ -381,9 +381,9 @@ void Robot::ComputeAllLegDynamics(
     }
 }
 
-void Robot::update(const RobotData& body_state,
-                   const wbic_types::Vector12d& joint_pos,
-                   const wbic_types::Vector12d& joint_vel)
+void Robot::set_state(const RobotData& body_state,
+                      const wbic_types::Vector12d& joint_pos,
+                      const wbic_types::Vector12d& joint_vel)
 {
     q.segment(0, 3) = body_state.pos;
     q.segment(3, 4) = body_state.orientation_quaternion;
@@ -406,6 +406,13 @@ void Robot::update(const RobotData& body_state,
     v.segment(PIN_START_IDX+PIN_L1*3-1, 3) = joint_vel.segment(L1*3, 3);
     v.segment(PIN_START_IDX+PIN_R2*3-1, 3) = joint_vel.segment(R2*3, 3);
     v.segment(PIN_START_IDX+PIN_L2*3-1, 3) = joint_vel.segment(L2*3, 3);
+}
+
+void Robot::update(const RobotData& body_state,
+                   const wbic_types::Vector12d& joint_pos,
+                   const wbic_types::Vector12d& joint_vel)
+{
+    set_state(body_state, joint_pos, joint_vel);
 
     try {
         pinocchio::forwardKinematics(model_, *data_, q, v);
@@ -667,4 +674,21 @@ const wbic_types::Vector18d& Robot::get_tau(const wbic_types::Vector18d& a,
     tau_with_fr = M * a + nle - Jc_all.transpose() * fr;
 
     return tau_with_fr;
+}
+
+void Robot::get_inertial_params(double& mass, Vector3d& com_position_world, Matrix3d& inertia_tensor_world)
+{
+    Vector3d com_velocity_world;
+    get_inertial_params(mass, com_position_world, inertia_tensor_world, com_velocity_world);
+}
+
+void Robot::get_inertial_params(double& mass, Vector3d& com_position_world, Matrix3d& inertia_tensor_world,
+                                 Vector3d& com_velocity_world)
+{
+    auto& data = *dynamics_data_;
+    pinocchio::ccrba(model_, data, q, v);
+    mass = data.Ig.mass();
+    com_position_world = data.com[0];
+    inertia_tensor_world = data.Ig.inertia().matrix();
+    com_velocity_world = data.hg.linear() / mass;
 }

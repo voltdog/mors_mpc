@@ -218,7 +218,7 @@ def test_unavailable_service_does_not_change_mode_or_retry(control):
 def test_settings_bounds_filter_and_combined_motion(control):
     node, _ = control
     enable_walking(node)
-    for char in '\x1b[A\x1b[1;5A\x1b[1;2A':
+    for char in '\x1b[A\x1b[1;5A\x1b[1;2A\x1b[1;5D':
         node._handle_keyboard_key(char)
     node._handle_keyboard_key('9')
     for key in 'wqa':
@@ -227,9 +227,10 @@ def test_settings_bounds_filter_and_combined_motion(control):
     assert node.cmd_vel_msg.linear.x == pytest.approx(.9)
     assert node.cmd_vel_msg.linear.y == pytest.approx(.54)
     assert node.cmd_vel_msg.angular.z == pytest.approx(1.8)
-    assert node.cmd_pose_msg.linear.z == pytest.approx(.206 + .2 * .002)
-    assert node.gait_params_msg.t_sw == pytest.approx(.19)
-    assert node.gait_params_msg.stride_height == pytest.approx(.045)
+    assert node.cmd_pose_msg.linear.z == pytest.approx(.210 + .2 * .002)
+    assert node.gait_params_msg.t_sw == pytest.approx(.26)
+    assert node.gait_params_msg.stride_height == pytest.approx(.065)
+    assert node.gait_params_msg.dz_near_ground == pytest.approx(-.39)
     assert node.gait_params_msg.t_st == pytest.approx(.2)
     assert list(node.gait_params_msg.gait_offsets) == pytest.approx([0., .5, .5, 0.])
     for _ in range(200):
@@ -241,6 +242,15 @@ def test_settings_bounds_filter_and_combined_motion(control):
     assert node.keyboard_stride_height == 0.0
     for _ in range(200):
         node._handle_escape_sequence('\x1b[A')
+        node._handle_escape_sequence('\x1b[1;5D')
+    assert node.keyboard_body_z == pytest.approx(.26)
+    assert node.keyboard_dz_near_ground == 0.0
+    for char in '\x1b[1;5C':
+        node._handle_keyboard_key(char)
+    assert node.keyboard_dz_near_ground == pytest.approx(-.01)
+    for char in '\x1b[1;3B\x1b[C':
+        node._handle_keyboard_key(char)
+    assert node.keyboard_dz_near_ground == pytest.approx(-.01)
     assert node.keyboard_body_z == pytest.approx(.26)
     node._handle_keyboard_key('1')
     assert node._t_st_for_speed() == pytest.approx(.5)

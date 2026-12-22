@@ -439,7 +439,7 @@ class BridgeIntegration(unittest.TestCase):
         self.wait(lambda: self.states[-1].current_state == ModeState.LOCOMOTION)
         self.run_for(.1)  # Drain the final input before checking the absence of periodic output.
         count = len(self.packets)
-        gait = GaitParams(t_sw=.2, t_st=.3, stride_height=.04,
+        gait = GaitParams(t_sw=.2, t_st=.3, stride_height=.04, dz_near_ground=-.25,
                           gait_offsets=[0., .5, .5, 0.], standing=False)
         bad = Twist(); bad.linear.x = float('nan')
         self.run_for(.9, lambda: (self.gait_pub.publish(gait), self.pose_pub.publish(bad),
@@ -448,6 +448,7 @@ class BridgeIntegration(unittest.TestCase):
         self.wait(lambda: self.states[-1].current_state == ModeState.STANDING)
         self.assertTrue(self.gait_packets)
         self.assertAlmostEqual(self.gait_packets[-1].t_sw, .2, places=5)
+        self.assertEqual(self.gait_packets[-1].dz_near_ground, -.25)
         self.assertEqual(self.gait_packets[-1].gait_type, (0., .5, .5, 0.))
 
     def test_pose_before_velocity_publishes_zero_and_preserves_pose(self):
@@ -480,6 +481,16 @@ class BridgeIntegration(unittest.TestCase):
         bad.linear.x = 1e300
         self.run_for(.1, lambda: self.vel_pub.publish(bad))
         self.assertEqual(len(self.packets), count)
+
+        gait = GaitParams(t_sw=.2, t_st=.3, dz_near_ground=0.)
+        self.wait(lambda: self.gait_pub.get_subscription_count() > 0)
+        self.gait_pub.publish(gait)
+        self.wait(lambda: self.gait_packets)
+        self.assertEqual(self.gait_packets[-1].dz_near_ground, 0.)
+        for invalid in (float('nan'), float('inf')):
+            gait.dz_near_ground = invalid
+            self.run_for(.1, lambda: self.gait_pub.publish(gait))
+        self.assertEqual(len(self.gait_packets), 1)
 
     def test_disconnect_reports_unknown_without_replaying_mode(self):
         self.assertEqual(self.command().result, ModeResult.ACCEPTED)
