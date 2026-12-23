@@ -52,6 +52,7 @@ struct GaitLoop {
     std::vector<Eigen::Vector3d> landing = std::vector<Eigen::Vector3d>(4, Eigen::Vector3d::Zero());
     std::array<Eigen::Vector3d, 4> stance_feet{};
     bool was_standing = false;
+    bool restored_xy = false;
     std::uint64_t map_revision = 0;
     double t = 0;
 };
@@ -204,6 +205,26 @@ void LocomotionControllerMPC::enable_outputs() {
     LocomotionControlBase::enable_outputs();
 }
 
+// Под mutex контроллера блокируем и уже вычисляемую команду WBIC.
+void LocomotionControllerMPC::inhibit_estimator_fault() {
+    auto& c = *impl_;
+    c.fault = estimator_fault(monotonic_seconds());
+    LocomotionControlBase::disable_outputs();
+    ++c.generation;
+    c.desired.reset();
+    c.handoff_deadline.reset();
+    c.cancel_handoff();
+    c.publish(c.idle_command);
+}
+
+void LocomotionControllerMPC::set_robot_state(const RobotStateSnapshot& state) {
+    auto& c = *impl_;
+    std::lock_guard lock(c.mutex);
+    LocomotionControlBase::set_robot_state(state);
+    if (!state.estimator_ready() && outputs_enabled() && c.source && c.source != joints_input)
+        inhibit_estimator_fault();
+}
+
 void LocomotionControllerMPC::set_data_input_mode(const uint8_t& mode) {
     if (mode < robot_input || mode > joints_input) throw std::invalid_argument("input mode");
     std::lock_guard lock(impl_->mutex);
@@ -234,6 +255,13 @@ bool LocomotionControllerMPC::accept_input(uint8_t mode) {
     check_deadline();
     if (!outputs_enabled() || c.fault) return false;
     if (input_mode != mode) throw std::logic_error("Command does not match requested input mode");
+    if (mode != joints_input) {
+        const auto state = robot_state();
+        if (!state || !state->estimator_ready()) {
+            inhibit_estimator_fault();
+            return false;
+        }
+    }
     if (c.source != mode) {
         if (mode != robot_input) c.pending.height = c.active.height = std::nullopt;
         c.handoff.reset();
@@ -272,6 +300,8 @@ void LocomotionControllerMPC::set_locomotion_mode(const uint8_t& mode) {
     case standing_mode:
         c.pending.setpoints.mode = LocomotionMode::STANDING;
         c.pending.standing_pose = robot_state();
+        if (c.pending.standing_pose && !c.pending.standing_pose->estimator_ready())
+            c.pending.standing_pose.reset();
         break;
     case walking_mode: c.pending.setpoints.mode = LocomotionMode::WALKING; break;
     case recovery_mode: c.pending.setpoints.mode = LocomotionMode::RECOVERY; break;
@@ -313,7 +343,8 @@ void LocomotionControllerMPC::set_adaptation_type(const uint8_t& mode) {
 
 void LocomotionControllerMPC::set_body_height_override(std::optional<BodyHeightCommand> height) {
     if (height && (!std::isfinite(height->world_z_m) || !std::isfinite(height->velocity_mps) ||
-                   !height->roll_pitch_rad.allFinite() ||
+                   !height->roll_pitch_rad.allFinite() || !height->velocity_xy_mps.allFinite() ||
+                   (height->world_xy_m && !height->world_xy_m->allFinite()) ||
                    !(height->roll_pitch_weight >= 0.0 && height->roll_pitch_weight <= 1.0)))
         throw std::invalid_argument("Invalid body height override");
     std::lock_guard lock(impl_->mutex);
@@ -326,7 +357,8 @@ void LocomotionControllerMPC::set_robot_cmd(const RobotData& cmd) { commit_robot
 bool LocomotionControllerMPC::robot_control_ready() const {
     const auto& c = *impl_;
     std::lock_guard lock(c.mutex);
-    return outputs_enabled() && c.source == robot_input && !c.handoff_deadline && !c.handoff_config && !c.fault;
+    const auto state = robot_state();
+    return state && state->estimator_ready() && outputs_enabled() && c.source == robot_input && !c.handoff_deadline && !c.handoff_config && !c.fault;
 }
 
 void LocomotionControllerMPC::commit_robot_command(const RobotData* cmd) {
@@ -382,7 +414,7 @@ void LocomotionControllerMPC::wbic_tick() {
     auto state = robot_state();
     std::optional<JointCommand> result;
     std::string error;
-    if (desired && state) {
+    if (desired && state && state->estimator_ready()) {
         try {
             result = c.wbic.step(state->body, state->joints, *desired);
             if (!result->torque.allFinite() || !result->position.allFinite() || !result->velocity.allFinite() ||
@@ -441,7 +473,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             std::lock_guard lock(c.mutex);
             if (!outputs_enabled() || c.source != robot_input) continue;
             state = robot_state();
-            if (!state) continue;
+            if (!state || !state->estimator_ready()) continue;
             // Удержание можно запросить до прихода первого ROBOT_STATE.
             if (c.active.hold && !c.active.standing_pose)
                 c.pending.standing_pose = c.active.standing_pose = state;
@@ -509,14 +541,23 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
         }
         g.reference.set_body_adaptation_mode(cmd.adaptation_type);
         auto ref = g.reference.step(g.phase, g.feet, g.landing, cmd.robot_cmd, body);
+        if (!standing) g.restored_xy = false;
         if (input.hold && input.standing_pose) {
             // Абсолютная начальная поза уже включает yaw, уклон и высоту опор.
             ref.head<3>() = input.standing_pose->body.orientation;
-            ref.segment<3>(3) = input.standing_pose->body.pos;
+            if (!g.restored_xy) ref.segment<2>(3) = input.standing_pose->body.pos.head<2>();
+            ref(5) = input.standing_pose->body.pos.z();
         }
         if (recovery && input.standing_xy) ref.segment<2>(3) = *input.standing_xy;
         if (recovery || input.hold || contact_timeout) ref.segment<6>(6).setZero();
         if (standing && input.height) {
+            if (input.height->world_xy_m) {
+                ref.segment<2>(3) = *input.height->world_xy_m;
+                ref.segment<2>(9) = input.height->velocity_xy_mps;
+                // ReferenceGenerator adds the external XY offset on subsequent standing ticks.
+                g.reference.set_position_anchor(*input.height->world_xy_m - cmd.robot_cmd.pos.head<2>());
+                g.restored_xy = true;
+            }
             ref(5) = input.height->world_z_m;
             ref(11) = input.height->velocity_mps;
             for (int axis = 0; axis < 2; ++axis)

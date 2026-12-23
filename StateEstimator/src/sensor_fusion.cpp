@@ -9,6 +9,8 @@ SensorFusion::SensorFusion()
 
     yaw1 = 0.0;
     yaw2 = 0.0;
+    pre_yaw1 = 0.0;
+    pre_yaw2 = 0.0;
 }
 
 SensorFusion::~SensorFusion()

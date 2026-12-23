@@ -6,6 +6,8 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
+#include <variant>
+#include <vector>
 #include <thread>
 #include <Eigen/Dense>
 #include <lcm/lcm-cpp.hpp>
@@ -13,6 +15,9 @@
 #include "mors_msgs/enable_msg.hpp"
 
 #include "mors_msgs/robot_cmd_msg.hpp"
+#include "mors_msgs/robot_mode_cmd_msg.hpp"
+#include "mors_msgs/robot_mode_state_msg.hpp"
+#include "mors_msgs/robot_mode_result_msg.hpp"
 #include "mors_msgs/mpc_cmd_msg.hpp"
 #include "mors_msgs/wbc_cmd_msg.hpp"
 #include "mors_msgs/servo_cmd_msg.hpp"
@@ -54,6 +59,13 @@ class LCMExchanger
         ~LCMExchanger();
 
         void start_exchanger();
+
+        struct RobotModeEvent {
+            double time;
+            std::variant<mors_msgs::robot_mode_cmd_msg, mors_msgs::robot_mode_state_msg,
+                         mors_msgs::robot_mode_result_msg> message;
+        };
+        std::vector<RobotModeEvent> takeRobotModeEvents();
 
         void mpcCmdHandler(const lcm::ReceiveBuffer* rbuf,
                             const std::string& chan,
@@ -140,6 +152,16 @@ class LCMExchanger
 
 
     private:
+        void robotModeThread(std::stop_token stop);
+        template<class Message>
+        void robotModeHandler(const lcm::ReceiveBuffer*, const std::string&, const Message* msg)
+        {
+            const double time = std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - robot_mode_start).count();
+            const std::lock_guard lock(robot_mode_mutex);
+            robot_mode_events.push_back({time, *msg});
+        }
+
         void locomotionDebugThread(std::stop_token stop);
         void dcmDebugHandler(const lcm::ReceiveBuffer*, const std::string&,
                              const mors_msgs::dcm_debug_msg* msg);
@@ -212,6 +234,12 @@ class LCMExchanger
         std::mutex locomotion_debug_mutex;
         LocomotionDebugMessages locomotion_debug_messages;
         std::jthread locomotion_debug_thread;
+
+        std::string robot_mode_cmd_channel, robot_mode_state_channel, robot_mode_result_channel;
+        std::chrono::steady_clock::time_point robot_mode_start;
+        std::mutex robot_mode_mutex;
+        std::vector<RobotModeEvent> robot_mode_events;
+        std::jthread robot_mode_thread;
 };
 
 #endif //_lcm_data_exchange_ml_hpp_

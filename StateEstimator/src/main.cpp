@@ -6,7 +6,6 @@
 #include "contact_source.hpp"
 #include "gm_force_observer.hpp"
 #include "heightmap_residual_estimator.hpp"
-#include "robot_state_source.hpp"
 #include "robot_state_publication.hpp"
 #include "sensor_readiness_config.hpp"
 #include "worker_threads.hpp"
@@ -103,24 +102,6 @@ Eigen::Matrix3d RotationFromEuler(double roll, double pitch, double yaw)
     return r;
 }
 
-void T265QuaternionToEuler(
-    float qx,
-    float qy,
-    float qz,
-    float qw,
-    float& roll,
-    float& pitch,
-    float& yaw)
-{
-    pitch = -std::asin(2.0f * (qx * qz - qw * qy));
-    roll = std::atan2(
-        2.0f * (qw * qx + qy * qz),
-        qw * qw - qx * qx - qy * qy + qz * qz);
-    yaw = std::atan2(
-        2.0f * (qw * qz + qx * qy),
-        qw * qw + qx * qx - qy * qy - qz * qz);
-}
-
 RobotPhysicalParams LoadRobotPhysicalParams(const std::string& path)
 {
     const YAML::Node robot_config = YAML::LoadFile(path)["robot_config"];
@@ -151,7 +132,6 @@ struct ChannelsConfig
     std::string contact_state;
     std::string gait_phase;
     std::string robot_state;
-    std::string robot_state_check;
     std::string depth_image;
 };
 
@@ -161,23 +141,8 @@ struct StateEstimatorConfig
     double contact_threshold{1.0};
     state_estimator_hmb::ContactSource contact_source{
         state_estimator_hmb::ContactSource::GrfObserver};
-    Eigen::Vector3d camera_offset{0.0, 0.0, 0.0};
-
-    // Запрошенный источник ROBOT_STATE (до возможного перехода на Kalman).
-    // Канал ROBOT_STATE_CHECK всегда получает
-    // противоположную оценку — см. state_estimator_hmb::Other().
-    state_estimator_hmb::RobotStateSource robot_state_source{
-        state_estimator_hmb::RobotStateSource::T265};
-
     state_estimator_hmb::KalmanMITConfig kalman_mit{};
-    bool kalman_mit_enabled{true};
     state_estimator_hmb::SensorReadinessConfig sensor_readiness{};
-};
-
-struct T265Config
-{
-    std::string serial;
-    bool enabled{true};
 };
 
 struct D435iConfig
@@ -215,18 +180,15 @@ struct SharedInputs
 {
     ImuData imu;
     ServoData servo;
-    Odometry odometry;
     std::array<bool, NUM_LEGS> contacts{};
     // Совпадает с KalmanMITInput::gait_phases/contact_states.
     std::array<double, NUM_LEGS> gait_phases{};
     std::array<int, NUM_LEGS> contact_states{STANCE, STANCE, STANCE, STANCE};
-    int64_t odometry_timestamp_ns{0};
-    state_estimator_hmb::T265State t265_state{
-        state_estimator_hmb::T265State::WaitingForPose};
-    std::string t265_error;
-    bool has_imu{false};
-    bool has_servo{false};
     bool has_gait_phase{false};
+    std::optional<state_estimator_hmb::SensorReadiness::TimePoint> imu_received_at;
+    std::optional<state_estimator_hmb::SensorReadiness::TimePoint> servo_received_at;
+    std::optional<state_estimator_hmb::SensorReadiness::TimePoint> contacts_received_at;
+    std::array<bool, NUM_LEGS> contacts_valid{};
 };
 
 struct DepthFrameData
@@ -256,7 +218,6 @@ ChannelsConfig LoadChannels(const std::string& path)
         root["contact_state"].as<std::string>(),
         root["gait_phase"].as<std::string>(),
         root["robot_state"].as<std::string>(),
-        root["robot_state_check"].as<std::string>(),
         root["depth_image"].as<std::string>()};
 }
 
@@ -291,40 +252,6 @@ StateEstimatorConfig LoadStateEstimatorConfig(
             error.what());
     }
 
-    // Ключи необязательные: умолчания в StateEstimatorConfig повторяют прежнее
-    // поведение, а тот же файл читают StateEstimatorIKZ и StateEstimatorMK.
-    const auto load_robot_state_source =
-        [&se](const char* key, state_estimator_hmb::RobotStateSource& target)
-    {
-        const YAML::Node node = se[key];
-        if (!node)
-        {
-            return;
-        }
-        if (!node.IsScalar())
-        {
-            throw std::runtime_error(
-                std::string("[StateEstimatorHMB] state_estimator.yaml: '") + key +
-                "' must be a scalar with value 'kalman' or 't265'.");
-        }
-        try
-        {
-            target = state_estimator_hmb::ParseRobotStateSource(node.as<std::string>());
-        }
-        catch (const std::invalid_argument& error)
-        {
-            throw std::runtime_error(
-                std::string("[StateEstimatorHMB] invalid state_estimator.yaml key '") +
-                key + "': " + error.what());
-        }
-    };
-    load_robot_state_source("robot_state_source", config.robot_state_source);
-
-    config.camera_offset <<
-        se["camera_offset_x"].as<double>(),
-        se["camera_offset_y"].as<double>(),
-        se["camera_offset_z"].as<double>();
-
     // Период фильтра всегда берётся из timesteps.yaml, а не из его блока.
     config.kalman_mit.dt = config.dt;
     // Каждый ключ необязателен: тот же файл читают StateEstimatorIKZ и
@@ -332,9 +259,6 @@ StateEstimatorConfig LoadStateEstimatorConfig(
     if (const YAML::Node kalman = se["kalman_mit"])
     {
         state_estimator_hmb::KalmanMITConfig& kf = config.kalman_mit;
-        if (kalman["enabled"])
-            config.kalman_mit_enabled = kalman["enabled"].as<bool>();
-
         if (kalman["imu_process_noise_position"])
             kf.imu_process_noise_position = kalman["imu_process_noise_position"].as<double>();
         if (kalman["imu_process_noise_velocity"])
@@ -427,33 +351,6 @@ StateEstimatorConfig LoadStateEstimatorConfig(
                 kalman["zupt_position_measurement_noise"].as<double>();
     }
 
-    // Молчаливый откат на T265 при выключенном фильтре скрывал бы подмену
-    // источника, поэтому несогласованный конфиг — отказ на старте. На check-канал
-    // это не распространяется: при выключенном фильтре он просто не публикуется.
-    if (!config.kalman_mit_enabled &&
-        config.robot_state_source == state_estimator_hmb::RobotStateSource::Kalman)
-    {
-        throw std::runtime_error(
-            "[StateEstimatorHMB] state_estimator.yaml: 'robot_state_source' is "
-            "'kalman', but 'kalman_mit.enabled' is false. Set kalman_mit.enabled: "
-            "true or switch the source to 't265'.");
-    }
-
-    return config;
-}
-
-T265Config LoadT265Config(const std::string& path)
-{
-    const YAML::Node root = YAML::LoadFile(path)["realsense_camera"];
-    T265Config config;
-    if (root["stream"] && root["stream"]["serial"])
-    {
-        config.serial = root["stream"]["serial"].as<std::string>();
-    }
-    if (root["runtime"] && root["runtime"]["enabled"])
-    {
-        config.enabled = root["runtime"]["enabled"].as<bool>();
-    }
     return config;
 }
 
@@ -579,7 +476,6 @@ public:
               ConfigPath(config_dir_, "state_estimator.yaml"))),
           sensor_readiness_(se_config_.sensor_readiness),
           robot_params_(LoadRobotPhysicalParams(ConfigPath(config_dir_, "robot.yaml"))),
-          t265_config_(LoadT265Config(ConfigPath(config_dir_, "sensors.yaml"))),
           d435i_config_(LoadD435iConfig(ConfigPath(config_dir_, "sensors.yaml"))),
           depth_config_(LoadDepthProcessingConfig(ConfigPath(config_dir_, "heightmap_builder.yaml"))),
           imu_lcm_(std::make_unique<lcm::LCM>(locomotion_lcm_url_)),
@@ -587,7 +483,7 @@ public:
           contact_lcm_(std::make_unique<lcm::LCM>(locomotion_lcm_url_)),
           gait_phase_lcm_(std::make_unique<lcm::LCM>(locomotion_lcm_url_)),
           robot_state_publisher_(std::make_unique<lcm::LCM>(locomotion_lcm_url_)),
-          robot_state_publication_(*robot_state_publisher_, channels_.robot_state),
+          robot_state_publication_(*robot_state_publisher_),
           servo_filtered_publisher_(std::make_unique<lcm::LCM>(servo_lcm_url_)),
           depth_image_publisher_(
               d435i_config_.publish_depth_image
@@ -607,33 +503,11 @@ public:
         shared_inputs_.servo.pos = Eigen::VectorXd::Zero(12);
         shared_inputs_.servo.vel = Eigen::VectorXd::Zero(12);
         shared_inputs_.servo.torq = Eigen::VectorXd::Zero(12);
-        if (!t265_config_.enabled)
-        {
-            shared_inputs_.t265_state = state_estimator_hmb::T265State::Unavailable;
-            shared_inputs_.t265_error = "disabled by configuration";
-            sensor_readiness_.SetT265State(shared_inputs_.t265_state);
-        }
-
         std::cout << "[StateEstimatorHMB] loaded configs from " << config_dir_ << "\n"
                   << "  state dt: " << se_config_.dt << " sec\n"
                   << "  contact source: "
                   << state_estimator_hmb::ToString(se_config_.contact_source) << "\n"
-                  << "  " << channels_.robot_state << " source: "
-                  << state_estimator_hmb::ToString(se_config_.robot_state_source) << "\n"
-                  << "  " << channels_.robot_state_check << " source: "
-                  << state_estimator_hmb::ToString(
-                         state_estimator_hmb::Other(se_config_.robot_state_source))
-                  << (se_config_.kalman_mit_enabled
-                          ? ""
-                          : " (not published: kalman_mit.enabled is false)")
-                  << "\n"
-                  << "  T265: "
-                  << (t265_config_.enabled
-                          ? (t265_config_.serial.empty()
-                                 ? std::string("enabled")
-                                 : "enabled serial=" + t265_config_.serial)
-                          : std::string("disabled"))
-                  << "\n"
+                  << "  " << channels_.robot_state << " source: kalman\n"
                   << "  D435i: " << d435i_config_.width << "x" << d435i_config_.height
                   << "@" << d435i_config_.fps << "\n"
                   << "  depth/state sync max dt: " << depth_config_.max_sync_dt_sec << " sec\n"
@@ -654,10 +528,6 @@ public:
         threads_.emplace_back(&StateEstimatorHMBApp::ServoLcmThread, this);
         threads_.emplace_back(&StateEstimatorHMBApp::ContactLcmThread, this);
         threads_.emplace_back(&StateEstimatorHMBApp::GaitPhaseLcmThread, this);
-        if (t265_config_.enabled)
-        {
-            threads_.emplace_back(&StateEstimatorHMBApp::PoseCameraThread, this);
-        }
         threads_.emplace_back(&StateEstimatorHMBApp::StateEstimatorThread, this);
         threads_.emplace_back(&StateEstimatorHMBApp::DepthCameraThread, this);
         threads_.emplace_back(&StateEstimatorHMBApp::HeightMapThread, this);
@@ -695,7 +565,7 @@ private:
             shared_inputs_.imu.lin_accel(i) = msg->linear_acceleration[i];
         }
         shared_inputs_.imu.orientation_quaternion(3) = msg->orientation_quaternion[3];
-        shared_inputs_.has_imu = true;
+        shared_inputs_.imu_received_at = state_estimator_hmb::SensorReadiness::Clock::now();
         sensor_readiness_.OnImu(msg->orientation_quaternion);
     }
 
@@ -716,7 +586,7 @@ private:
             shared_inputs_.servo.vel(i) = msg->velocity[i];
             shared_inputs_.servo.torq(i) = -msg->torque[i];
         }
-        shared_inputs_.has_servo = true;
+        shared_inputs_.servo_received_at = state_estimator_hmb::SensorReadiness::Clock::now();
         sensor_readiness_.OnServo(msg->position);
     }
 
@@ -734,7 +604,9 @@ private:
         for (int i = 0; i < 4; ++i)
         {
             shared_inputs_.contacts[i] = msg->contact_states[i];
+            shared_inputs_.contacts_valid[i] = msg->readiness[i];
         }
+        shared_inputs_.contacts_received_at = state_estimator_hmb::SensorReadiness::Clock::now();
         sensor_readiness_.OnContacts(msg->readiness);
     }
 
@@ -808,151 +680,28 @@ private:
         }
     }
 
-    void PoseCameraThread()
-    {
-        std::unique_ptr<rs2::pipeline> pipe;
-        bool pipeline_started = false;
-        bool received_pose = false;
-        try
-        {
-            {
-                std::lock_guard<std::mutex> lock(realsense_pipeline_mutex_);
-                pipe = std::make_unique<rs2::pipeline>();
-                rs2::config cfg;
-                if (!t265_config_.serial.empty())
-                {
-                    cfg.enable_device(t265_config_.serial);
-                }
-                cfg.enable_stream(RS2_STREAM_POSE, RS2_FORMAT_6DOF);
-                pipe->start(cfg);
-                pipeline_started = true;
-            }
-
-            std::cout << "[StateEstimatorHMB] T265 pose stream started"
-                      << (t265_config_.serial.empty() ? "" : " serial=" + t265_config_.serial)
-                      << std::endl;
-
-            while (running_.load() && g_running.load())
-            {
-                // До первого pose сохраняем штатное ожидание SDK (5 с).
-                const auto timeout_ms = static_cast<unsigned int>(std::clamp(
-                    std::ceil(se_config_.sensor_readiness.data_timeout_sec * 1000.0),
-                    1.0, static_cast<double>(std::numeric_limits<unsigned int>::max())));
-                const rs2::frameset frames = pipe->wait_for_frames(
-                    received_pose ? timeout_ms : 5000U);
-                const rs2::frame pose_frame = frames.first_or_default(RS2_STREAM_POSE);
-                if (!pose_frame)
-                {
-                    throw std::runtime_error("T265 stream returned no pose frame");
-                }
-
-                const auto pose = pose_frame.as<rs2::pose_frame>().get_pose_data();
-                float roll = 0.0f;
-                float pitch = 0.0f;
-                float yaw = 0.0f;
-                // cout << pose.tracker_confidence << endl;
-                T265QuaternionToEuler(
-                    pose.rotation.z,
-                    pose.rotation.x,
-                    pose.rotation.y,
-                    pose.rotation.w,
-                    roll,
-                    pitch,
-                    yaw);
-
-                Odometry odometry;
-                odometry.position(0) = pose.translation.z;
-                odometry.position(1) = pose.translation.x;
-                odometry.position(2) = pose.translation.y;
-                odometry.orientation_euler(0) = roll;
-                odometry.orientation_euler(1) = pitch;
-                odometry.orientation_euler(2) = yaw;
-                odometry.orientation_quaternion(0) = pose.rotation.z;
-                odometry.orientation_quaternion(1) = pose.rotation.x;
-                odometry.orientation_quaternion(2) = pose.rotation.y;
-                odometry.orientation_quaternion(3) = pose.rotation.w;
-                odometry.lin_vel(0) = pose.velocity.z;
-                odometry.lin_vel(1) = pose.velocity.x;
-                odometry.lin_vel(2) = pose.velocity.y;
-                odometry.ang_vel(0) = pose.angular_velocity.z;
-                odometry.ang_vel(1) = pose.angular_velocity.x;
-                odometry.ang_vel(2) = pose.angular_velocity.y;
-
-                std::lock_guard<std::mutex> lock(inputs_mutex_);
-                shared_inputs_.odometry = odometry;
-                shared_inputs_.odometry_timestamp_ns = NowNs();
-                shared_inputs_.t265_state = state_estimator_hmb::T265State::Streaming;
-                sensor_readiness_.OnT265Pose();
-                received_pose = true;
-            }
-        }
-        catch (const rs2::error& e)
-        {
-            RecordT265Failure(
-                received_pose,
-                std::string(e.get_failed_function()) + "(" + e.get_failed_args() +
-                    "): " + e.what());
-        }
-        catch (const std::exception& e)
-        {
-            RecordT265Failure(received_pose, e.what());
-        }
-        if (pipeline_started)
-        {
-            StopRealSensePipeline(pipe);
-        }
-    }
-
-    void RecordT265Failure(bool received_pose, const std::string& error)
-    {
-        std::lock_guard<std::mutex> lock(inputs_mutex_);
-        shared_inputs_.t265_state = received_pose
-            ? state_estimator_hmb::T265State::Disconnected
-            : state_estimator_hmb::T265State::Unavailable;
-        // Последняя поза и её время нужны для финальной диагностической публикации.
-        sensor_readiness_.SetT265State(shared_inputs_.t265_state);
-        shared_inputs_.t265_error = error;
-    }
-
-    void StopAfterT265Failure()
-    {
-        failed_.store(true);
-        running_.store(false);
-        depth_cv_.notify_all();
-    }
-
     void StateEstimatorThread()
     {
         try
         {
             SensorFusion sensor_fusion;
             RobotData robot_state;
-            LegData leg_state;
             LegState leg_state_estimator(robot_params_);
             ReliableContact reliable_contact;
-            // Конструктор поднимает модель pinocchio (чтение URDF), поэтому он
-            // обязан оставаться вне цикла.
+            // Construct the Pinocchio model once, outside the real-time loop.
             state_estimator_hmb::KalmanMIT kalman_mit(se_config_.kalman_mit);
             state_estimator_hmb::KalmanMITInput kalman_input;
-
-            Eigen::VectorXd p(3);
-            p << 0.032, -0.01, 0.001;
-            Eigen::VectorXd initial_theta = Eigen::VectorXd::Zero(12);
-            leg_state_estimator.set_grf_observer_params(100.0, se_config_.dt, p, initial_theta);
             leg_state_estimator.set_contact_threshold(se_config_.contact_threshold);
 
-            bool first_pos = true;
+            bool observer_initialized = false;
             bool first_yaw = true;
-            Eigen::Vector3d pos_offset = Eigen::Vector3d::Zero();
             double yaw_offset = 0.0;
-
-            bool reported_t265_failure = false;
-            std::optional<bool> reported_t265_validity;
-            std::optional<bool> reported_kalman_validity;
+            Eigen::Vector3d last_position = Eigen::Vector3d::Zero();
+            Eigen::Vector3d last_velocity = Eigen::Vector3d::Zero();
+            std::optional<bool> reported_kalman_readiness;
 
             const auto period = std::chrono::duration<double>(se_config_.dt);
             auto next_tick = std::chrono::steady_clock::now();
-
             std::cout << "[StateEstimatorHMB] state estimator loop started" << std::endl;
 
             while (running_.load() && g_running.load())
@@ -966,156 +715,83 @@ private:
                     inputs = shared_inputs_;
                     readiness = sensor_readiness_.GetReadiness();
                 }
-
-                const auto sources = state_estimator_hmb::SelectRobotStateSources(
-                    se_config_.robot_state_source,
-                    se_config_.kalman_mit_enabled,
-                    inputs.t265_state);
-                if (!reported_t265_failure &&
-                    (inputs.t265_state == state_estimator_hmb::T265State::Unavailable ||
-                     inputs.t265_state == state_estimator_hmb::T265State::Disconnected))
+                const auto now = state_estimator_hmb::SensorReadiness::Clock::now();
+                const auto fresh = [&](const auto& received_at)
                 {
-                    std::cerr << "[StateEstimatorHMB] "
-                              << (sources.fatal ? "fatal: " : "warning: ")
-                              << "T265 " << inputs.t265_error << ". ";
-                    if (sources.fatal)
-                    {
-                        std::cerr << "Primary T265 lost; stopping.";
-                    }
-                    else
-                    {
-                        std::cerr << channels_.robot_state << " source: kalman; "
-                                  << channels_.robot_state_check << " is not published. "
-                                  << "State estimation and heightmap processing continue.";
-                        if (!se_config_.kalman_mit_enabled && sources.kalman_enabled)
-                        {
-                            std::cerr << " KalmanMIT enabled for fallback despite "
-                                         "kalman_mit.enabled: false.";
-                        }
-                    }
-                    std::cerr << std::endl;
-                    reported_t265_failure = true;
-                }
-                if (sources.fatal && robot_state_publication_.PublishT265Failure(readiness))
-                {
-                    StopAfterT265Failure();
-                    break;
-                }
+                    return received_at && now >= *received_at &&
+                        std::chrono::duration<double>(now - *received_at).count() <
+                            se_config_.sensor_readiness.data_timeout_sec;
+                };
 
                 ServoData servo_state = inputs.servo;
                 servo_state.torq *= kTorqueScale;
+                const bool orientation_valid = inputs.imu_received_at &&
+                    inputs.imu.orientation_euler.allFinite() &&
+                    inputs.imu.orientation_quaternion.allFinite() &&
+                    inputs.imu.orientation_quaternion.squaredNorm() > 0.0;
+                const bool imu_valid = orientation_valid &&
+                    inputs.imu.ang_vel.allFinite() && inputs.imu.lin_accel.allFinite();
+                const bool imu_current = imu_valid && fresh(inputs.imu_received_at);
+                const bool servo_current = fresh(inputs.servo_received_at) &&
+                    servo_state.pos.allFinite() && servo_state.vel.allFinite() &&
+                    servo_state.torq.allFinite();
 
-                // Ориентация и угловая скорость всегда берутся из ИМУ и одинаковы
-                // в обоих каналах: они не зависят от robot_state_source.
-                robot_state.orientation = sensor_fusion.update_orientation(
-                    inputs.imu.orientation_euler,
-                    inputs.imu.orientation_euler);
-                // Так же, как со смещением T265: yaw защёлкивается на первом
-                // сообщении ИМУ, а не на первом такте, иначе обнулялся бы нулевой
-                // курс от ещё не пришедших данных.
-                if (first_yaw && inputs.has_imu)
+                // Do not feed placeholder or invalid IMU samples into yaw unwrapping.
+                if (orientation_valid)
                 {
-                    yaw_offset = robot_state.orientation(2);
-                    first_yaw = false;
+                    robot_state.orientation = sensor_fusion.update_orientation(
+                        inputs.imu.orientation_euler, inputs.imu.orientation_euler);
+                    if (first_yaw)
+                    {
+                        yaw_offset = robot_state.orientation(2);
+                        first_yaw = false;
+                    }
+                    robot_state.orientation(2) -= yaw_offset;
                 }
-                robot_state.orientation(2) -= yaw_offset;
-
+                if (inputs.imu_received_at && inputs.imu.ang_vel.allFinite())
+                    robot_state.ang_vel = inputs.imu.ang_vel;
                 const Eigen::Matrix3d r_body = RotationFromEuler(
-                    robot_state.orientation(0),
-                    robot_state.orientation(1),
+                    robot_state.orientation(0), robot_state.orientation(1),
                     robot_state.orientation(2));
-                // Кватернион строится из той же матрицы, что и углы Эйлера. Сырой
-                // кватернион ИМУ не годится: из углов вычтен стартовый yaw_offset,
-                // и стопы (LegState считает FK по кватерниону) оказались бы в другом
-                // yaw-фрейме, чем корпус.
                 const Eigen::Quaterniond q_body(r_body);
                 robot_state.orientation_quaternion << q_body.x(), q_body.y(),
                     q_body.z(), q_body.w();
-                robot_state.ang_vel = inputs.imu.ang_vel;
-                // Позу и линейную скорость даёт источник канала (build_channel_state),
-                // здесь их нет: robot_state держит только общую часть обоих каналов.
+
+                // Compute relative foot kinematics once. Neither GRF nor contacts
+                // require the body's position or linear velocity.
                 robot_state.pos.setZero();
                 robot_state.lin_vel.setZero();
-
-                // Кинематика ног считается ровно один раз за такт: наблюдатель GRF
-                // имеет внутреннее состояние, и второй вызов сдвинул бы его фильтры.
-                // База обнулена, поэтому результат не привязан ни к одному источнику:
-                //   *_pos = R * p_rel            — вектор от корпуса до стопы,
-                //   *_vel = w x (R * p_rel) + R * dp_rel — скорость стопы относительно корпуса.
-                // Мировые величины канала получаются прибавлением позы его источника
-                // (см. build_channel_state). GRF и контакты от позы не зависят вовсе:
-                // они считаются на конфигурации с явно обнулённой базой.
-                // Побочный эффект: LegData::*_acc (J_dot * q_dot) теперь считается при
-                // нулевой скорости базы. Эти поля не входят в robot_state_msg и нигде
-                // в модуле не читаются.
-                leg_state = leg_state_estimator.get_leg_state(
-                    robot_state,
-                    servo_state.pos,
-                    servo_state.vel,
-                    servo_state.torq);
+                LegData leg_state;
+                const bool kinematics_current = imu_current && servo_current;
+                if (kinematics_current)
+                {
+                    if (!observer_initialized)
+                    {
+                        Eigen::Vector3d observer_p(0.032, -0.01, 0.001);
+                        leg_state_estimator.set_grf_observer_params(
+                            100.0, se_config_.dt, observer_p, servo_state.pos);
+                        observer_initialized = true;
+                    }
+                    leg_state = leg_state_estimator.get_leg_state(
+                        robot_state, servo_state.pos, servo_state.vel, servo_state.torq);
+                }
                 for (std::size_t leg = 0; leg < inputs.contacts.size(); ++leg)
                 {
-                    leg_state.contacts[leg] =
-                        state_estimator_hmb::SelectContactState(
-                            se_config_.contact_source,
-                            leg_state.contacts[leg],
-                            inputs.contacts[leg]);
+                    leg_state.contacts[leg] = state_estimator_hmb::SelectContactState(
+                        se_config_.contact_source, leg_state.contacts[leg], inputs.contacts[leg]);
                 }
 
-                const int64_t timestamp_ns = sources.fatal
-                    ? inputs.odometry_timestamp_ns : NowNs();
-                state_estimator_hmb::HeightmapResidualEstimator::TrustCoefficients
-                    trust_coefficients{};
-                if (inputs.has_gait_phase)
+                const bool contacts_current =
+                    se_config_.contact_source == state_estimator_hmb::ContactSource::Sensor
+                        ? fresh(inputs.contacts_received_at) &&
+                          std::all_of(inputs.contacts_valid.begin(), inputs.contacts_valid.end(),
+                                      [](bool valid) { return valid; })
+                        : kinematics_current && leg_state.r1_grf.allFinite() &&
+                          leg_state.l1_grf.allFinite() && leg_state.r2_grf.allFinite() &&
+                          leg_state.l2_grf.allFinite();
+                bool kalman_ready = false;
+                if (kinematics_current && contacts_current)
                 {
-                    for (std::size_t leg = 0; leg < trust_coefficients.size(); ++leg)
-                    {
-                        trust_coefficients[leg] = reliable_contact.get_trust_coefficient(
-                            inputs.gait_phases[leg], inputs.contact_states[leg]);
-                    }
-                }
-
-                // Две независимые оценки корпуса. Ориентация и угловая скорость у
-                // них общие (ИМУ), различаются только положение и линейная скорость.
-                struct BodyEstimate
-                {
-                    Eigen::Vector3d pos{Eigen::Vector3d::Zero()};
-                    Eigen::Vector3d lin_vel{Eigen::Vector3d::Zero()};
-                    bool valid{false};
-                };
-
-                BodyEstimate t265;
-                // Если камера потеряна до первого такта оценивания, её последняя
-                // поза всё равно позволяет отправить один пакет с флагом отказа.
-                if (sources.t265_valid ||
-                    (sources.fatal && inputs.odometry_timestamp_ns != 0))
-                {
-                    // Смещение защёлкивается на первом кадре одометрии, а не на
-                    // первом такте: до появления кадра позиция ещё нулевая, и
-                    // защёлка на ней сместила бы всю траекторию.
-                    const Eigen::Vector3d camera_lever = r_body * se_config_.camera_offset;
-                    if (first_pos)
-                    {
-                        pos_offset = inputs.odometry.position + camera_lever -
-                                     Eigen::Vector3d(0.0, 0.0, 0.038);
-                        first_pos = false;
-                    }
-                    t265.pos = inputs.odometry.position - pos_offset + camera_lever;
-
-                    const Eigen::Vector3d ang_vel_world = r_body * robot_state.ang_vel;
-                    t265.lin_vel =
-                        inputs.odometry.lin_vel + ang_vel_world.cross(camera_lever);
-                    t265.valid = true;
-                }
-
-                BodyEstimate kalman;
-                if (sources.kalman_enabled &&
-                    inputs.has_imu && inputs.has_servo &&
-                    servo_state.pos.size() >= kNumJoints &&
-                    servo_state.vel.size() >= kNumJoints)
-                {
-                    // Планировщик походки не обязателен: без него доверие к ноге
-                    // определяется датчиками контакта, и оценка продолжает идти.
                     kalman_input.joint_positions = servo_state.pos.head<kNumJoints>();
                     kalman_input.joint_velocities = servo_state.vel.head<kNumJoints>();
                     kalman_input.world_R_body = r_body;
@@ -1126,124 +802,59 @@ private:
                     kalman_input.has_gait_phase = inputs.has_gait_phase;
                     for (std::size_t leg = 0; leg < kalman_input.contacts.size(); ++leg)
                     {
-                        // Контакты и GRF от позы корпуса не зависят, поэтому их можно
-                        // передать фильтру до того, как поза будет выбрана.
                         kalman_input.contacts[leg] = leg_state.contacts[leg];
-                        // Точка расширения под высоту грунта из карты высот.
                         kalman_input.terrain_height[leg].reset();
                     }
-
-                    const auto& kalman_estimate = kalman_mit.Update(kalman_input);
-                    if (kalman_estimate.valid)
+                    const auto& estimate = kalman_mit.Update(kalman_input);
+                    kalman_ready = estimate.valid;
+                    if (kalman_ready)
                     {
-                        kalman.pos = kalman_estimate.position;
-                        kalman.lin_vel = kalman_estimate.velocity;
-                        kalman.valid = true;
+                        last_position = estimate.position;
+                        last_velocity = estimate.velocity;
                     }
                 }
-
-                const auto source_estimate =
-                    [&](state_estimator_hmb::RobotStateSource source) -> const BodyEstimate&
+                readiness[state_estimator_hmb::SensorReadiness::kKalmanReadyIndex] = kalman_ready;
+                if (reported_kalman_readiness != kalman_ready)
                 {
-                    return source == state_estimator_hmb::RobotStateSource::Kalman
-                               ? kalman
-                               : t265;
-                };
+                    std::cout << "[StateEstimatorHMB] Kalman estimate is "
+                              << (kalman_ready ? "ready" : "not ready") << std::endl;
+                    reported_kalman_readiness = kalman_ready;
+                }
 
-                const auto report_validity =
-                    [](state_estimator_hmb::RobotStateSource source,
-                       const BodyEstimate& estimate,
-                       std::optional<bool>& reported)
+                // Retain the last valid body estimate on rejected/stale input.
+                // Until initialization these values are zero and bit 18 is false.
+                robot_state.pos = last_position;
+                robot_state.lin_vel = last_velocity;
+                if (kinematics_current)
                 {
-                    if (reported.value_or(!estimate.valid) == estimate.valid)
+                    leg_state.r1_pos += last_position;
+                    leg_state.l1_pos += last_position;
+                    leg_state.r2_pos += last_position;
+                    leg_state.l2_pos += last_position;
+                    leg_state.r1_vel += last_velocity;
+                    leg_state.l1_vel += last_velocity;
+                    leg_state.r2_vel += last_velocity;
+                    leg_state.l2_vel += last_velocity;
+                }
+                const int64_t timestamp_ns = NowNs();
+                PublishRobotState(channels_.robot_state, timestamp_ns, robot_state,
+                                  leg_state, servo_state, readiness);
+
+                // Early telemetry must not create heightmap snapshots at a fictitious pose.
+                if (kalman_ready)
+                {
+                    state_estimator_hmb::HeightmapResidualEstimator::TrustCoefficients trust{};
+                    if (inputs.has_gait_phase)
                     {
-                        return;
+                        for (std::size_t leg = 0; leg < trust.size(); ++leg)
+                        {
+                            trust[leg] = reliable_contact.get_trust_coefficient(
+                                inputs.gait_phases[leg], inputs.contact_states[leg]);
+                        }
                     }
-                    std::cout << "[StateEstimatorHMB] " << ToString(source)
-                              << " estimate is "
-                              << (estimate.valid
-                                      ? "valid; its channel is published"
-                                      : "not valid; its channel is not published")
-                              << std::endl;
-                    reported = estimate.valid;
-                };
-                report_validity(
-                    state_estimator_hmb::RobotStateSource::T265, t265, reported_t265_validity);
-                if (sources.kalman_enabled)
-                {
-                    report_validity(
-                        state_estimator_hmb::RobotStateSource::Kalman,
-                        kalman,
-                        reported_kalman_validity);
+                    PushEstimatorSnapshot(timestamp_ns, robot_state, leg_state, trust,
+                                          inputs.has_gait_phase);
                 }
-
-                // Канал целиком формируется своим источником: поза и линейная
-                // скорость — из его оценки, стопы — та же поза плюс относительная
-                // кинематика (leg_state посчитан при нулевой базе). Ориентация и
-                // угловая скорость общие. Если фактический источник невалиден,
-                // канал в этом такте не публикуется.
-                const auto build_channel_state =
-                    [&](const BodyEstimate& estimate) -> std::pair<RobotData, LegData>
-                {
-                    std::pair<RobotData, LegData> state{robot_state, leg_state};
-                    state.first.pos = estimate.pos;
-                    state.first.lin_vel = estimate.lin_vel;
-
-                    state.second.r1_pos += estimate.pos;
-                    state.second.l1_pos += estimate.pos;
-                    state.second.r2_pos += estimate.pos;
-                    state.second.l2_pos += estimate.pos;
-
-                    state.second.r1_vel += estimate.lin_vel;
-                    state.second.l1_vel += estimate.lin_vel;
-                    state.second.r2_vel += estimate.lin_vel;
-                    state.second.l2_vel += estimate.lin_vel;
-
-                    return state;
-                };
-
-                const BodyEstimate& primary_estimate = source_estimate(sources.primary);
-                if (primary_estimate.valid)
-                {
-                    const auto published_state = build_channel_state(primary_estimate);
-                    PublishRobotState(
-                        channels_.robot_state,
-                        timestamp_ns,
-                        published_state.first,
-                        published_state.second,
-                        servo_state,
-                        readiness);
-                    // Карта высот строится в той же системе координат, что публикуется.
-                    if (!sources.fatal)
-                    {
-                        PushEstimatorSnapshot(
-                            timestamp_ns,
-                            published_state.first,
-                            published_state.second,
-                            trust_coefficients,
-                            inputs.has_imu && inputs.has_servo && inputs.has_gait_phase);
-                    }
-                }
-
-                if (sources.fatal)
-                {
-                    StopAfterT265Failure();
-                    break;
-                }
-
-                const BodyEstimate& check_estimate = source_estimate(sources.check);
-                if (check_estimate.valid)
-                {
-                    const auto check_state = build_channel_state(check_estimate);
-                    PublishRobotState(
-                        channels_.robot_state_check,
-                        timestamp_ns,
-                        check_state.first,
-                        check_state.second,
-                        servo_state,
-                        readiness);
-                }
-
                 std::this_thread::sleep_until(next_tick);
             }
         }
@@ -1774,7 +1385,6 @@ private:
     StateEstimatorConfig se_config_;
     state_estimator_hmb::SensorReadiness sensor_readiness_;
     RobotPhysicalParams robot_params_;
-    T265Config t265_config_;
     D435iConfig d435i_config_;
     DepthProcessingConfig depth_config_;
 

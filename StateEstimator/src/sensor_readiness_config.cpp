@@ -25,7 +25,6 @@ SensorReadinessConfig LoadSensorReadinessConfig(const YAML::Node& state_estimato
     load("imu_frequency_hz", config.imu_frequency_hz);
     load("servo_frequency_hz", config.servo_frequency_hz);
     load("contact_frequency_hz", config.contact_frequency_hz);
-    load("t265_frequency_hz", config.t265_frequency_hz);
     config.Validate();
     return config;
 }

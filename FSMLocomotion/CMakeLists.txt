@@ -130,6 +130,21 @@ if(BUILD_TESTING)
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
   add_test(NAME fsm_locomotion_stop COMMAND test_locomotion_stop)
   set_tests_properties(fsm_locomotion_stop PROPERTIES TIMEOUT 10)
+
+  add_executable(test_standup tests/test_standup.cpp)
+  target_link_libraries(test_standup PRIVATE fsm_locomotion)
+  target_compile_options(test_standup PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
+  add_test(NAME fsm_standup COMMAND test_standup)
+  set_tests_properties(fsm_standup PROPERTIES TIMEOUT 10)
+
+  add_executable(test_laydown tests/test_laydown.cpp)
+  target_link_libraries(test_laydown PRIVATE fsm_locomotion)
+  target_compile_options(test_laydown PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
+  add_test(NAME fsm_laydown COMMAND test_laydown)
+  set_tests_properties(fsm_laydown PROPERTIES TIMEOUT 10)
+
   add_executable(test_switch_kin_sch tests/test_switch_kin_sch.cpp)
   target_link_libraries(test_switch_kin_sch PRIVATE fsm_locomotion)
   target_compile_options(test_switch_kin_sch PRIVATE
@@ -143,6 +158,11 @@ if(BUILD_TESTING)
       "$<TARGET_FILE:fsm_locomotion_node>"
       "$<TARGET_FILE:${LCM_NAMESPACE}lcm-gen>" "${LCM_MSGS_DIR}")
     set_tests_properties(fsm_lcm PROPERTIES TIMEOUT 70 SKIP_RETURN_CODE 77)
+    add_test(NAME fsm_estimator_lcm COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lcm.py"
+      "$<TARGET_FILE:fsm_locomotion_node>"
+      "$<TARGET_FILE:${LCM_NAMESPACE}lcm-gen>" "${LCM_MSGS_DIR}" estimator)
+    set_tests_properties(fsm_estimator_lcm PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
     add_test(NAME fsm_switch_kin_sch_lcm COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_lcm.py"
       "$<TARGET_FILE:fsm_locomotion_node>"

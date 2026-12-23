@@ -1,4 +1,7 @@
 #include "csv_maintaner.hpp"
+#include "mors_msgs/robot_mode_cmd_msg.hpp"
+#include "mors_msgs/robot_mode_state_msg.hpp"
+#include "mors_msgs/robot_mode_result_msg.hpp"
 #include "mors_msgs/dcm_debug_msg.hpp"
 #include "mors_msgs/dcm_com_trajectory_msg.hpp"
 #include "mors_msgs/footsteps_msg.hpp"
@@ -12,6 +15,17 @@
 #include <utility>
 
 namespace {
+
+std::string escapeCsvText(const std::string& text)
+{
+    std::string escaped = "\"";
+    for (char c : text)
+    {
+        if (c == '"') escaped += '"';
+        escaped += c;
+    }
+    return escaped + '"';
+}
 
 constexpr int debug_csv_precision = std::numeric_limits<double>::max_digits10;
 
@@ -51,6 +65,13 @@ void CSVMaintainer::init()
     log_folder = (filesystem::path(log_root) / ("log_" + folder_postfix)).string() + "/";
     filesystem::create_directories(log_folder);
     cout << "[MORS Logger]: folder addr: " << log_folder << endl;
+
+    openDebugCsv(robot_mode_cmd_csv, log_folder + "robot_mode_cmd.csv",
+                 "time,command,target,params");
+    openDebugCsv(robot_mode_state_csv, log_folder + "robot_mode_state.csv",
+                 "time,current_state,target_state,cur_algorithm,cur_action,cur_params,fault,fault_str");
+    openDebugCsv(robot_mode_result_csv, log_folder + "robot_mode_result.csv",
+                 "time,command,result,reason");
 
     // define log file addresses
     robot_cmd_addr = log_folder + "robot_cmd.csv";
@@ -593,4 +614,24 @@ void CSVMaintainer::set_vector(Vector4i &data, CSVWriter &csv)
         else
             csv << data(i);
     }
+}
+
+void CSVMaintainer::write_robot_mode(double time, const mors_msgs::robot_mode_cmd_msg& msg)
+{
+    robot_mode_cmd_csv << time << ',' << int(msg.command) << ',' << int(msg.target)
+                       << ',' << int(msg.params) << '\n' << std::flush;
+}
+
+void CSVMaintainer::write_robot_mode(double time, const mors_msgs::robot_mode_state_msg& msg)
+{
+    robot_mode_state_csv << time << ',' << int(msg.current_state) << ',' << int(msg.target_state)
+                         << ',' << int(msg.cur_algorithm) << ',' << int(msg.cur_action)
+                         << ',' << int(msg.cur_params) << ',' << int(msg.fault)
+                         << ',' << escapeCsvText(msg.fault_str) << '\n' << std::flush;
+}
+
+void CSVMaintainer::write_robot_mode(double time, const mors_msgs::robot_mode_result_msg& msg)
+{
+    robot_mode_result_csv << time << ',' << int(msg.command) << ',' << int(msg.result)
+                          << ',' << escapeCsvText(msg.reason) << '\n' << std::flush;
 }

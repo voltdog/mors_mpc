@@ -3,12 +3,15 @@ vel_cmd_frame: "local" # local global - СК, в которой задана к�
 kd_idle: 0.4
 
 standup:
-  max_joint_speed_rad_s: 1.0  # лимит суставной траектории подготовки, рад/с
+  max_joint_speed_rad_s: 4.0  # складывание из X в исходную позу, рад/с
+  support_max_joint_speed_rad_s: 1.0  # последнее движение prepare для обеих веток, рад/с
+  non_x_max_joint_speed_rad_s: 6.0  # подготовка из остальных поз до последнего движения, рад/с
+  abad_speed_scale: 0.25  # коэффициент лимита скорости ABAD для обеих веток, (0, 1]
 
 switch_kin_sch:
   kp: 32.0
   kd: 0.55
-  max_joint_speed_rad_s: 2.0
+  max_joint_speed_rad_s: 1.0
   handoff_s: 0.14  # минимальное время передачи управления, с
   knee_threshold_rad: 0.40  # перехват, когда оба |q_knee| в паре не превышают порог, рад
   preparation_height_m: 0.210  # над средним уровнем центров стоп при любом adaptation_type, м
@@ -40,8 +43,8 @@ stance_controller_mpc:
 
 wbic:
   handoff_timeout_ms: 50
-  Qf_entry: 1.0 #0.565 #5.0 #
-  Qa_entry: 0.2 #4.182
+  Qf_entry: 0.565 #1.0 #5.0 #
+  Qa_entry: 4.182 #4.182 #0.2 #
 
   body_ori_task_kp: 120.0
   body_ori_task_kd: 26.0

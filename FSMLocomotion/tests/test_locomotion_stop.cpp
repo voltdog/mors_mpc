@@ -61,6 +61,7 @@ struct Fixture {
         : safety({{"joint", JointLimits{-3.0, 3.0}}}, 0.05),
           fsm(safety, &status, &controller, nullptr, config, {}, {}, acceleration) {
         status.contacts.fill(true);
+        status.safety.estimator_ready = true;
         status.safety.contact_sensors_ready = true;
         setpoints.robot_cmd_received_at_s = monotonic_seconds();
         setpoints.robot_cmd.pos << 0.01, -0.02, 0.23;

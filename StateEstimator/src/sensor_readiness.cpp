@@ -40,7 +40,6 @@ void SensorReadinessConfig::Validate() const
     RequirePositive(imu_frequency_hz, "imu_frequency_hz");
     RequirePositive(servo_frequency_hz, "servo_frequency_hz");
     RequirePositive(contact_frequency_hz, "contact_frequency_hz");
-    RequirePositive(t265_frequency_hz, "t265_frequency_hz");
 }
 
 SensorReadiness::SensorReadiness(SensorReadinessConfig config)
@@ -133,25 +132,10 @@ void SensorReadiness::OnDepthFrame(TimePoint now)
     depth_healthy_ = true;
 }
 
-void SensorReadiness::OnT265Pose(TimePoint now)
-{
-    std::lock_guard lock(mutex_);
-    Tick(t265_, now);
-    t265_healthy_ = !t265_startup_failed_;
-}
-
 void SensorReadiness::SetDepthHealthy(bool healthy)
 {
     std::lock_guard lock(mutex_);
     depth_healthy_ = healthy;
-}
-
-void SensorReadiness::SetT265State(T265State state)
-{
-    std::lock_guard lock(mutex_);
-    if (state == T265State::Unavailable)
-        t265_startup_failed_ = true;
-    t265_healthy_ = state == T265State::Streaming && !t265_startup_failed_;
 }
 
 SensorReadiness::Readiness SensorReadiness::GetReadiness(TimePoint now)
@@ -162,8 +146,6 @@ SensorReadiness::Readiness SensorReadiness::GetReadiness(TimePoint now)
                 depth_healthy_;
     result[1] = StreamReady(imu_, config_.imu_frequency_hz, now) &&
                 imu_valid_;
-    result[18] = StreamReady(t265_, config_.t265_frequency_hz, now) &&
-                 t265_healthy_;
     const bool contacts_ready = StreamReady(contacts_, config_.contact_frequency_hz, now);
     for (std::size_t leg = 0; leg < 4; ++leg)
         result[14 + leg] = contacts_ready && contacts_valid_[leg];

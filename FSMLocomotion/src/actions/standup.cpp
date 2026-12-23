@@ -10,7 +10,8 @@ namespace {
 constexpr double gain_ramp_s = 0.4;
 constexpr double prepare_hold_s = 0.2;
 constexpr double contact_motion_s = 0.5;
-constexpr double contact_timeout_s = 1.0;
+constexpr double contact_timeout_s = 3.0;
+constexpr double estimator_timeout_s = 1.0;
 constexpr double contact_hold_s = 0.03;
 constexpr double contact_loss_s = 0.08;
 constexpr double lift_s = 1.5;
@@ -57,8 +58,14 @@ StandupAction::StandupAction(LocomotionControlBase& controller, StandupConfig co
         !std::isfinite(config_.kd) || config_.kd < 0.0) {
         throw std::invalid_argument("Invalid standup joint gains");
     }
-    if (!std::isfinite(config_.max_joint_speed_rad_s) || config_.max_joint_speed_rad_s <= 0.0) {
+    if (!std::isfinite(config_.max_joint_speed_rad_s) || config_.max_joint_speed_rad_s <= 0.0 ||
+        !std::isfinite(config_.non_x_max_joint_speed_rad_s) || config_.non_x_max_joint_speed_rad_s <= 0.0 ||
+        !std::isfinite(config_.support_max_joint_speed_rad_s) || config_.support_max_joint_speed_rad_s <= 0.0) {
         throw std::invalid_argument("Invalid standup joint speed limit");
+    }
+    if (!std::isfinite(config_.abad_speed_scale) || config_.abad_speed_scale <= 0.0 ||
+        config_.abad_speed_scale > 1.0) {
+        throw std::invalid_argument("Invalid standup ABAD speed scale");
     }
 }
 
@@ -69,17 +76,9 @@ void StandupAction::reset() {
     stable_since_s_.reset();
     contact_confirmed_at_s_.reset();
     lost_support_at_s_.reset();
+    prep_pose_count_ = 0;
     prep_segment_ = 0;
     extension_s_.fill(0.0);
-}
-
-std::optional<RobotStateSnapshot> StandupAction::supported_state(double contact_confirmed_at_s) const {
-    auto state = controller_.robot_state();
-    if (!entry_state_ || !state || state->received_at_s <= std::max(entry_state_->received_at_s, contact_confirmed_at_s) ||
-        !all_contacts(*state)) {
-        return std::nullopt;
-    }
-    return state;
 }
 
 StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
@@ -94,8 +93,11 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
     last_state_at_s_ = now;
     const double elapsed = now - phase_start_s_;
 
-    if (!state->joints.position.allFinite() || !state->body.pos.allFinite() ||
-        !state->body.orientation.allFinite() || !state->body.lin_vel.allFinite() ||
+    if ((phase_ == Phase::handoff || phase_ == Phase::lift) && !state->estimator_ready())
+        return estimator_fault(now);
+
+    if (!state->joints.position.allFinite() || !state->body.orientation.allFinite() ||
+        (state->estimator_ready() && (!state->body.pos.allFinite() || !state->body.lin_vel.allFinite())) ||
         state->legs.contacts.size() != NUM_LEGS) {
         return SafetyFault{"STANDUP_STATE", "Invalid standup observation", now};
     }
@@ -105,18 +107,32 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
             return SafetyFault{"STANDUP_POSE", "Standup requires a belly-down pose with valid joint angles", now};
         }
 
-        auto& [initial, abad_raised, hips_rotated, abad_lowered, folded] = prep_poses_;
+        auto& [initial, abad_raised, knees_folded, hips_rotated, abad_lowered, folded] = prep_poses_;
         initial = entry_state_->joints.position;
-        for (int leg = 0; leg < NUM_LEGS; ++leg) {
-            const int joint = 3 * leg;
-            const double sign = hip_sign[leg];
-            const double abad = sign * STANDUP_ABAD_RAISED_RAD;
-            const double hip = sign * STANDUP_HIP_RAISED_RAD;
-            const double knee = -sign * STANDUP_KNEE_RAISED_RAD;
-            abad_raised.segment<3>(joint) << abad, initial(joint + 1), knee;
-            hips_rotated.segment<3>(joint) << abad, hip, knee;
-            abad_lowered.segment<3>(joint) << 0.0, hip, knee;
-            folded.segment<3>(joint) << 0.0, sign * STANDUP_HIP_FOLDED_RAD, -sign * STANDUP_KNEE_FOLDED_RAD;
+        if (is_x_pose(initial)) {
+            prep_pose_count_ = 3;
+            for (int leg = 0; leg < NUM_LEGS; ++leg) {
+                const int joint = 3 * leg;
+                const double sign = hip_sign[leg];
+                prep_poses_[1].segment<3>(joint) << sign * STANDUP_X_ABAD_FOLDED_RAD,
+                    sign * STANDUP_X_HIP_FOLDED_RAD, -sign * STANDUP_X_KNEE_FOLDED_RAD;
+                prep_poses_[2].segment<3>(joint) << sign * STANDUP_X_ABAD_CONTACT_RAD,
+                    sign * STANDUP_X_HIP_CONTACT_RAD, -sign * STANDUP_X_KNEE_CONTACT_RAD;
+            }
+        } else {
+            prep_pose_count_ = prep_poses_.size();
+            for (int leg = 0; leg < NUM_LEGS; ++leg) {
+                const int joint = 3 * leg;
+                const double sign = hip_sign[leg];
+                const double abad = sign * STANDUP_ABAD_RAISED_RAD;
+                const double hip = sign * STANDUP_HIP_RAISED_RAD;
+                const double knee = -sign * STANDUP_KNEE_RAISED_RAD;
+                abad_raised.segment<3>(joint) << abad, initial(joint + 1), initial(joint + 2);
+                knees_folded.segment<3>(joint) << abad, initial(joint + 1), knee;
+                hips_rotated.segment<3>(joint) << abad, hip, knee;
+                abad_lowered.segment<3>(joint) << 0.0, hip, knee;
+                folded.segment<3>(joint) << 0.0, sign * STANDUP_HIP_FOLDED_RAD, -sign * STANDUP_KNEE_FOLDED_RAD;
+            }
         }
 
         JointCommand command;
@@ -136,12 +152,7 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
         command.kd.setConstant(gain * config_.kd);
         controller_.set_joints_cmd(command);
         if (elapsed >= gain_ramp_s) {
-            if (is_x_pose(command.position)) {
-                prep_poses_.back() = command.position;
-                phase_ = Phase::contact;
-            } else {
-                phase_ = Phase::prepare;
-            }
+            phase_ = Phase::prepare;
             phase_start_s_ = now;
         }
         return Progress::running;
@@ -159,7 +170,14 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
         const auto& from = prep_poses_[prep_segment_];
         const auto& target = prep_poses_[prep_segment_ + 1];
         const JointVector delta = target - from;
-        const double duration = 1.5 * (delta.cwiseAbs().maxCoeff() / config_.max_joint_speed_rad_s);
+        double max_speed = is_x_pose(prep_poses_.front()) ? config_.max_joint_speed_rad_s
+                                                       : config_.non_x_max_joint_speed_rad_s;
+        if (prep_segment_ + 2 == prep_pose_count_)
+            max_speed = config_.support_max_joint_speed_rad_s;
+        JointVector scaled_delta = delta.cwiseAbs();
+        for (int leg = 0; leg < NUM_LEGS; ++leg)
+            scaled_delta(3 * leg) /= config_.abad_speed_scale;
+        const double duration = 1.5 * (scaled_delta.maxCoeff() / max_speed);
         if (!std::isfinite(duration)) {
             return SafetyFault{"STANDUP_STATE", "Invalid standup trajectory duration", now};
         }
@@ -174,7 +192,7 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
         } else {
             command.position = target;
             ++prep_segment_;
-            phase_ = prep_segment_ + 1 < prep_poses_.size() ? Phase::prepare_hold : Phase::contact;
+            phase_ = prep_segment_ + 1 < prep_pose_count_ ? Phase::prepare_hold : Phase::contact;
             phase_start_s_ = now;
         }
         controller_.set_joints_cmd(command);
@@ -182,13 +200,13 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
     }
 
     if (phase_ == Phase::contact) {
-        if (elapsed >= contact_timeout_s) {
+        if (elapsed >= contact_timeout_s && (!contact_confirmed_at_s_ || !all_contacts(*state))) {
             return SafetyFault{"STANDUP_CONTACT_TIMEOUT", "Four support contacts were not confirmed", now};
         }
         JointCommand command;
         command.kp.setConstant(config_.kp);
         command.kd.setConstant(config_.kd);
-        command.position = prep_poses_.back();
+        command.position = prep_poses_[prep_pose_count_ - 1];
         for (int leg = 0; leg < NUM_LEGS; ++leg) {
             const bool touching = state->legs.contacts[leg];
             if (!touching) extension_s_[leg] = std::min(extension_s_[leg] + dt, contact_motion_s);
@@ -209,21 +227,23 @@ StandupAction::Result StandupAction::step(const LocomotionSetpoints& setpoints,
         if (!stable_since_s_) stable_since_s_ = now;
         if (now - *stable_since_s_ < contact_hold_s) return Progress::running;
         if (!contact_confirmed_at_s_) contact_confirmed_at_s_ = now;
-        const auto support = supported_state(*contact_confirmed_at_s_);
-        if (!support) return Progress::running;
+        if (now - *contact_confirmed_at_s_ >= estimator_timeout_s)
+            return SafetyFault{"STANDUP_ESTIMATOR_TIMEOUT", "Kalman estimate not ready after support confirmation", now};
+        // Для расчёта высоты нужен новый пакет после подтверждения четырёх опор.
+        if (now <= *contact_confirmed_at_s_ || !state->estimator_ready()) return Progress::running;
         if (joint_fault) return *joint_fault;
-        if (!belly_down(support->body.orientation) || !is_x_pose(support->joints.position)) {
+        if (!belly_down(state->body.orientation) || !is_x_pose(state->joints.position)) {
             return SafetyFault{"STANDUP_POSE", "Standup requires a belly-down X pose before body lift", now};
         }
 
         double support_z = 0.0;
         for (auto foot : feet) {
-            const auto& position = support->legs.*foot;
+            const auto& position = state->legs.*foot;
             if (!position.allFinite()) return SafetyFault{"STANDUP_STATE", "Invalid support position", now};
             support_z += position.z() / NUM_LEGS;
         }
-        start_z_ = support->body.pos.z();
-        start_tilt_ = support->body.orientation.head<2>();
+        start_z_ = state->body.pos.z();
+        start_tilt_ = state->body.orientation.head<2>();
         const bool has_height = setpoints.robot_cmd_received_at_s.has_value();
         const bool absolute = has_height && setpoints.adaptation_type == NOADAPT;
         target_z_ = absolute ? setpoints.robot_cmd.pos.z()

@@ -76,6 +76,9 @@ LCMExchanger::LCMExchanger(bool debug_mode)
     // cout << config_address << endl;
 
     YAML::Node channel_config = YAML::LoadFile(config_address);//"/home/user/mors_mpc_control/config/channels.yaml");
+    robot_mode_cmd_channel = channel_config["robot_mode_cmd"].as<string>();
+    robot_mode_state_channel = channel_config["robot_mode_state"].as<string>();
+    robot_mode_result_channel = channel_config["robot_mode_result"].as<string>();
     enable_channel = channel_config["enable"].as<string>();
 
     imu_channel = channel_config["imu_data"].as<string>();
@@ -143,6 +146,8 @@ LCMExchanger::LCMExchanger(bool debug_mode)
 
 void LCMExchanger::start_exchanger()
 {
+    robot_mode_start = std::chrono::steady_clock::now();
+    robot_mode_thread = std::jthread([this](std::stop_token stop) { robotModeThread(stop); });
     if (debug_mode)
     {
         thMpcCmd = make_unique<thread> (&LCMExchanger::mpcCmdThread, this);
@@ -627,4 +632,36 @@ void LCMExchanger::getEnableData(bool &leg_controller_en, bool &leg_controller_r
 LCMExchanger::~LCMExchanger()
 {
 
+}
+
+void LCMExchanger::robotModeThread(std::stop_token stop)
+{
+    lcm::LCM subscriber(GetRequiredEnv("LCM_LOCOMOTION_URL"));
+    if (!subscriber.good() ||
+        !subscriber.subscribe(robot_mode_cmd_channel,
+            &LCMExchanger::robotModeHandler<mors_msgs::robot_mode_cmd_msg>, this) ||
+        !subscriber.subscribe(robot_mode_state_channel,
+            &LCMExchanger::robotModeHandler<mors_msgs::robot_mode_state_msg>, this) ||
+        !subscriber.subscribe(robot_mode_result_channel,
+            &LCMExchanger::robotModeHandler<mors_msgs::robot_mode_result_msg>, this))
+    {
+        std::cerr << "[MorsLogger] Failed to subscribe to robot mode channels\n";
+        return;
+    }
+    while (!stop.stop_requested())
+    {
+        if (subscriber.handleTimeout(20) < 0)
+        {
+            std::cerr << "[MorsLogger] Failed to receive robot mode messages\n";
+            return;
+        }
+    }
+}
+
+std::vector<LCMExchanger::RobotModeEvent> LCMExchanger::takeRobotModeEvents()
+{
+    const std::lock_guard lock(robot_mode_mutex);
+    std::vector<RobotModeEvent> events;
+    events.swap(robot_mode_events);
+    return events;
 }

@@ -28,7 +28,9 @@ SensorReadiness::TimePoint At(int milliseconds)
 
 bool All(const Readiness& flags)
 {
-    return std::all_of(flags.begin(), flags.end(), [](bool x) { return x; });
+    return !flags[SensorReadiness::kKalmanReadyIndex] &&
+        std::all_of(flags.begin(), flags.begin() + SensorReadiness::kKalmanReadyIndex,
+                    [](bool x) { return x; });
 }
 
 void Feed(SensorReadiness& sensor, int first, int last, int frozen_joint = -1,
@@ -49,8 +51,6 @@ void Feed(SensorReadiness& sensor, int first, int last, int frozen_joint = -1,
             sensor.OnContacts(contacts, At(i));
         if (i == 0 || i * 30 / 1000 != (i - 1) * 30 / 1000)
             sensor.OnDepthFrame(At(i));
-        if (i % 5 == 0)
-            sensor.OnT265Pose(At(i));
     }
 }
 
@@ -98,6 +98,7 @@ void TestImuAndContactFlags()
     sensor.OnImu(zero, At(500));
     auto expected = Readiness{};
     expected.fill(true);
+    expected[SensorReadiness::kKalmanReadyIndex] = false;
     expected[1] = false;
     Check(sensor.GetReadiness(At(500)) == expected, "zero quaternion mapping");
     for (const float invalid : {std::numeric_limits<float>::quiet_NaN(),
@@ -117,6 +118,7 @@ void TestImuAndContactFlags()
         flags[leg] = 0;
         sensor.OnContacts(flags, At(500));
         expected.fill(true);
+        expected[SensorReadiness::kKalmanReadyIndex] = false;
         expected[14 + leg] = false;
         Check(sensor.GetReadiness(At(500)) == expected, "contact readiness mapping");
     }
@@ -132,6 +134,7 @@ void TestEncoders()
         Feed(sensor, 501, 1001, joint);
         auto expected = Readiness{};
         expected.fill(true);
+        expected[SensorReadiness::kKalmanReadyIndex] = false;
         expected[2 + joint] = false;
         Check(sensor.GetReadiness(At(1001)) == expected, "frozen encoder mapping");
         Feed(sensor, 1002, 1501);
@@ -191,24 +194,16 @@ void TestSharedStreamLoss()
     Check(contacts_only.GetReadiness(At(1000)) == Readiness{}, "contact timeout mapping");
 }
 
-void TestCameras()
+void TestDepthCamera()
 {
     SensorReadiness sensor;
     Feed(sensor, 0, 500);
     sensor.SetDepthHealthy(false);
-    sensor.SetT265State(T265State::Disconnected);
     const auto flags = sensor.GetReadiness(At(500));
-    Check(!flags[0] && !flags[18], "camera failure not reflected immediately");
-
+    Check(!flags[0], "depth camera failure not reflected immediately");
+    Check(!flags[SensorReadiness::kKalmanReadyIndex], "sensors set Kalman readiness");
     Feed(sensor, 501, 1001);
-    sensor.SetT265State(T265State::Streaming);
     Check(sensor.GetReadiness(At(1001))[0], "depth does not recover");
-    Check(sensor.GetReadiness(At(1001))[18], "T265 does not recover after disconnect");
-
-    sensor.SetT265State(T265State::Unavailable);
-    Feed(sensor, 1002, 1502);
-    sensor.SetT265State(T265State::Streaming);
-    Check(!sensor.GetReadiness(At(1502))[18], "startup T265 failure not latched");
 }
 
 void TestConcurrentAccess()
@@ -216,7 +211,7 @@ void TestConcurrentAccess()
     SensorReadiness sensor;
     std::atomic_bool start{false};
     std::vector<std::thread> threads;
-    for (int stream = 0; stream < 5; ++stream)
+    for (int stream = 0; stream < 4; ++stream)
         threads.emplace_back([&, stream]
         {
             while (!start.load())
@@ -232,7 +227,6 @@ void TestConcurrentAccess()
                     case 1: sensor.OnServo(p); break;
                     case 2: sensor.OnContacts(c); break;
                     case 3: sensor.OnDepthFrame(); break;
-                    case 4: sensor.OnT265Pose(); break;
                 }
                 static_cast<void>(sensor.GetReadiness());
             }
@@ -252,7 +246,7 @@ int main()
         TestImuAndContactFlags();
         TestEncoders();
         TestSharedStreamLoss();
-        TestCameras();
+        TestDepthCamera();
         TestConcurrentAccess();
     }
     catch (const std::exception& error)

@@ -1,11 +1,8 @@
 #include "robot_state_publication.hpp"
-#include "robot_state_source.hpp"
 
 #include <algorithm>
-#include <array>
 #include <iostream>
 #include <stdexcept>
-#include <string>
 #include <vector>
 
 namespace
@@ -20,79 +17,63 @@ void Check(bool condition, const char* message)
 
 struct Receiver
 {
-    std::vector<std::string> channels;
     std::vector<mors_msgs::robot_state_msg> messages;
-    void OnMessage(const lcm::ReceiveBuffer*, const std::string& channel,
+    void OnMessage(const lcm::ReceiveBuffer*, const std::string&,
                    const mors_msgs::robot_state_msg* message)
     {
-        channels.push_back(channel);
         messages.push_back(*message);
     }
 };
 
-std::vector<int8_t> Encode(const mors_msgs::robot_state_msg& message)
-{
-    std::vector<int8_t> bytes(message.getEncodedSize());
-    Check(message.encode(bytes.data(), 0, bytes.size()) > 0, "encode failed");
-    return bytes;
-}
-
-void TestPublicationAndFailure()
+void TestPartialAndReadyPublication()
 {
     lcm::LCM bus("memq://");
     Check(bus.good(), "LCM memq unavailable");
     Receiver receiver;
-    bus.subscribe("PRIMARY", &Receiver::OnMessage, &receiver);
-    bus.subscribe("CHECK", &Receiver::OnMessage, &receiver);
-    RobotStatePublication publication(bus, "PRIMARY");
-    SensorReadiness::Readiness readiness;
-    for (std::size_t i = 0; i < readiness.size(); ++i)
-        readiness[i] = i % 2 == 0;
-    Check(!publication.PublishT265Failure(readiness), "fabricated a state before first pose");
-    Check(bus.handleTimeout(0) == 0, "published before first state");
+    bus.subscribe("ROBOT_STATE", &Receiver::OnMessage, &receiver);
+    RobotStatePublication publication(bus);
+    SensorReadiness::Readiness readiness{};
+    mors_msgs::robot_state_msg message{};
+    message.timestamp = 123456789;
+    message.body.orientation_quaternion[3] = 1.0;
 
-    mors_msgs::robot_state_msg primary{};
-    primary.timestamp = 123456789;
-    primary.body.position[0] = 1.23;
-    primary.body.orientation_quaternion[3] = 1.0;
-    primary.legs.r1_grf[2] = 25.0;
-    primary.legs.contact_states[1] = 1;
-    primary.joints.position[11] = 0.4F;
-    publication.Publish("PRIMARY", primary, readiness);
-    auto check = primary;
-    check.timestamp = 987654321;
-    check.body.position[0] = -2.34;
-    publication.Publish("CHECK", check, readiness);
-    Check(bus.handleTimeout(100) > 0 && bus.handleTimeout(100) > 0,
-          "normal state not delivered");
-    Check(receiver.messages.size() == 2, "wrong normal publication count");
-    Check(std::equal(readiness.begin(), readiness.end(), receiver.messages[0].readiness) &&
-          std::equal(readiness.begin(), readiness.end(), receiver.messages[1].readiness),
-          "channels do not share readiness snapshot");
+    publication.Publish("ROBOT_STATE", message, readiness);
+    Check(bus.handleTimeout(100) > 0, "initial state not published without sensors");
+    Check(std::equal(readiness.begin(), readiness.end(), receiver.messages.back().readiness),
+          "initial readiness changed");
 
-    const auto policy = SelectRobotStateSources(
-        RobotStateSource::T265, true, T265State::Disconnected);
-    Check(policy.fatal, "T265 loss not fatal");
-    readiness.fill(true);
-    readiness[1] = false;
-    Check(publication.PublishT265Failure(readiness), "final state was not published");
-    // Publication completes before the caller stops the estimator.
-    Check(bus.handleTimeout(100) > 0, "final state not delivered");
-    Check(receiver.messages.size() == 3 && receiver.channels.back() == "PRIMARY",
-          "final state sent to the wrong channel");
-    readiness[18] = false;
-    std::copy(readiness.begin(), readiness.end(), primary.readiness);
-    Check(Encode(receiver.messages.back()) == Encode(primary),
-          "final packet changed primary state/timestamp or used check state");
-    Check(bus.handleTimeout(0) == 0, "unexpected additional final packet");
+    message.timestamp += 2000000;
+    message.joints.position[11] = 0.4F;
+    message.legs.contact_states[1] = true;
+    readiness[14] = true;
+    publication.Publish("ROBOT_STATE", message, readiness);
+    Check(bus.handleTimeout(100) > 0, "partial state not published");
+    Check(receiver.messages.back().joints.position[11] == 0.4F &&
+          receiver.messages.back().legs.contact_states[1], "partial sensor values lost");
+    Check(!receiver.messages.back().readiness[SensorReadiness::kKalmanReadyIndex],
+          "partial packet marked as a valid Kalman estimate");
 
-    // Even if the camera fails before the first estimator tick, the first packet
-    // built from its retained pose can carry the failure snapshot unchanged.
-    RobotStatePublication early(bus, "PRIMARY");
-    Check(!early.PublishT265Failure(readiness), "early failure has a cached state");
-    early.Publish("PRIMARY", primary, readiness);
-    Check(bus.handleTimeout(100) > 0, "early failure state not delivered");
-    Check(Encode(receiver.messages.back()) == Encode(primary), "early failure packet changed");
+    message.timestamp += 2000000;
+    message.body.position[2] = 0.2;
+    message.body.lin_vel[0] = 0.1;
+    readiness[SensorReadiness::kKalmanReadyIndex] = true;
+    publication.Publish("ROBOT_STATE", message, readiness);
+    Check(bus.handleTimeout(100) > 0, "ready state not published");
+    Check(receiver.messages.back().body.position[2] == 0.2 &&
+          receiver.messages.back().readiness[SensorReadiness::kKalmanReadyIndex],
+          "valid Kalman estimate lost");
+
+    message.timestamp += 2000000;
+    readiness[SensorReadiness::kKalmanReadyIndex] = false;
+    publication.Publish("ROBOT_STATE", message, readiness);
+    Check(bus.handleTimeout(100) > 0, "state suppressed after readiness loss");
+    const auto& received = receiver.messages.back();
+    Check(received.timestamp == message.timestamp && received.body.position[2] == 0.2 &&
+          received.body.lin_vel[0] == 0.1 &&
+          std::equal(readiness.begin(), readiness.end(), received.readiness),
+          "packet or readiness changed on publication");
+    Check(receiver.messages.size() == 4 && bus.handleTimeout(0) == 0,
+          "unexpected publication count");
 }
 }  // namespace
 
@@ -100,7 +81,7 @@ int main()
 {
     try
     {
-        TestPublicationAndFailure();
+        TestPartialAndReadyPublication();
     }
     catch (const std::exception& error)
     {

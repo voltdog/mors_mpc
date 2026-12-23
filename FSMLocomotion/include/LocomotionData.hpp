@@ -16,6 +16,8 @@ struct BodyHeightCommand {
     double velocity_mps;
     Eigen::Vector2d roll_pitch_rad = Eigen::Vector2d::Zero();
     double roll_pitch_weight = 0.0; // 0 uses the standing reference, 1 locks both angles.
+    std::optional<Eigen::Vector2d> world_xy_m = std::nullopt;
+    Eigen::Vector2d velocity_xy_mps = Eigen::Vector2d::Zero();
 };
 
 struct RobotStateSnapshot {
@@ -24,6 +26,8 @@ struct RobotStateSnapshot {
     ServoStateData joints;
     std::array<bool, 19> readiness{};
     double received_at_s = 0.0;
+
+    bool estimator_ready() const { return readiness[18]; }
 };
 
 struct LocomotionSetpoints {

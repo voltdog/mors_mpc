@@ -53,10 +53,15 @@ struct SafetyFault {
     double timestamp_monotonic_s;
 };
 
+inline SafetyFault estimator_fault(double now) {
+    return {"ESTIMATOR_NOT_READY", "Kalman estimate invalid (readiness[18])", now};
+}
+
 struct SafetyDiagnostics {
     std::optional<SafetyFault> telemetry_fault;
     std::optional<SafetyFault> joint_fault;
     bool contact_sensors_ready = false;
+    bool estimator_ready = false;
 };
 
 struct GaitStopConfig {

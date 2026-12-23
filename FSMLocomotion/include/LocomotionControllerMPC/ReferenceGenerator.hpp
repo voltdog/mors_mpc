@@ -20,6 +20,10 @@ public:
 
     // Methods
     void set_body_adaptation_mode(int mode);
+    void set_position_anchor(const Eigen::Vector2d& xy) {
+        saved_x_pos = xy.x();
+        saved_y_pos = xy.y();
+    }
     Eigen::VectorXd step(const std::vector<int>& phase_signal,
                          const std::vector<Eigen::Vector3d>& foot_pos_global,
                          const std::vector<Eigen::Vector3d>& foot_pos_finish_global,

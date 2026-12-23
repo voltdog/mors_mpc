@@ -10,7 +10,7 @@ namespace mors::fsm {
 namespace {
 
 constexpr std::size_t first_contact_bit = 14;
-constexpr std::size_t mandatory_bits = 18; // Бит 18 (T265) необязателен.
+constexpr std::size_t mandatory_bits = 18; // Только датчики [0..17].
 
 } // namespace
 
@@ -41,6 +41,7 @@ SafetyDiagnostics SafetyMonitor::evaluate(
         return result;
     }
 
+    result.estimator_ready = observation->estimator_ready();
     const auto& readiness = observation->readiness;
     const auto mandatory_end = readiness.begin() + mandatory_bits;
     const auto missing = std::find(readiness.begin(), mandatory_end, false);

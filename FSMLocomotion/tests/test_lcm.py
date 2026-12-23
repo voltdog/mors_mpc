@@ -57,7 +57,7 @@ class NodeTest:
         self.robot_state.legs.r2_pos = [-0.18, -0.13, 0.0]
         self.robot_state.legs.l2_pos = [-0.18, 0.13, 0.0]
         self.robot_state.legs.contact_states = [True] * 4
-        self.robot_state.readiness = [True] * 18 + [False]
+        self.robot_state.readiness = [True] * 19
 
     def receive_body_reference(self, _channel, data):
         if self.follow_body_height:
@@ -229,6 +229,62 @@ def check_near_ground_velocity(test):
     test.bus.unsubscribe(wbc_subscription)
 
 
+def exercise_estimator(test):
+    test.state(State.PASSIVE)
+    test.streaming = True
+    telemetry = test.robot_state
+    telemetry.readiness[18] = False
+    telemetry.legs.contact_states = [False] * 4
+    telemetry.joints.position[1] = 0.0  # Начальная поза требует подготовки ног.
+    test.servo_trace = []
+    references = []
+    test.bus.subscribe("MPC_CMD", lambda _, data: references.append(MpcCommand.decode(data)))
+
+    def start():
+        test.send(Command.SET_MODE, Command.STANDING)
+        test.result(Command.SET_MODE, Result.ACCEPTED)
+        test.state(State.STANDUP)
+
+    def failure(reason):
+        test.state(State.FAILURE, reason)
+        test.remains_damped(State.FAILURE, 0.25)
+        test.clear_fault()
+
+    start()
+    test.wait_for(lambda: test.servo_trace and abs(test.servo_trace[-1][1].position[0]) > 0.1,
+                  "joint preparation without Kalman")
+    test.servo_trace = None
+    telemetry.joints.position = list(STANDUP_POSE)
+    telemetry.legs.contact_states = [True] * 4
+    test.result(Command.SET_MODE, Result.FAILED, "STANDUP_ESTIMATOR_TIMEOUT", timeout=12.0)
+    assert not references, "MPC started without a valid estimate"
+    failure("STANDUP_ESTIMATOR_TIMEOUT")
+
+    start()
+    test.remains_in(State.STANDUP, 0.65)
+    assert not references
+    telemetry.body.position[2] = 0.15
+    telemetry.readiness[18] = True
+    test.wait_for(lambda: any(cmd.cmd_vel[2] > 0.001 for cmd in references), "body lift")
+    telemetry.readiness[18] = False
+    test.result(Command.SET_MODE, Result.FAILED, "ESTIMATOR_NOT_READY")
+    failure("ESTIMATOR_NOT_READY")
+
+    telemetry.body.position[2] = 0.20
+    for walking in (False, True):
+        start()
+        test.remains_in(State.STANDUP, 0.60)
+        telemetry.readiness[18] = True
+        test.result(Command.SET_MODE, Result.SUCCEEDED, timeout=STANDUP_TIMEOUT)
+        test.state(State.STANDING)
+        if walking:
+            test.mode(Command.LOCOMOTION, State.STANDING)
+            test.velocity(x=0.2)
+            test.state(State.LOCOMOTION)
+        telemetry.readiness[18] = False
+        failure("ESTIMATOR_NOT_READY")
+
+
 def exercise(test):
     test.state(State.PASSIVE)
     test.remains_damped(State.PASSIVE, 0.06)
@@ -260,9 +316,6 @@ def exercise(test):
     telemetry.joints.position[0] = 0.0
     test.result(Command.SET_MODE, Result.SUCCEEDED, timeout=STANDUP_TIMEOUT)
     test.state(State.STANDING)
-    telemetry.readiness[18] = True
-    test.remains_in(State.STANDING, 0.05)
-    telemetry.readiness[18] = False
     test.remains_in(State.STANDING, 0.05)
 
     test.velocity(x=-0.2)
@@ -454,23 +507,32 @@ def check_laydown(test, initial, folded):
 
     centered = folded.copy()
     centered[0::3] = [0.0] * 4
-    start = find_sample("first position command", lambda cmd: gains(cmd, 12.0, 0.4))
-    assert matches(trace[start][1].position, initial)
-    fold = find_sample("folded pose", lambda cmd: matches(cmd.position, folded), start + 1)
-    center = find_sample("centered pose", lambda cmd: matches(cmd.position, centered), fold + 1)
+    start = find_sample("input handoff", lambda cmd: all(2.0001 < kp < 11.999 for kp in cmd.kp))
+    ready = find_sample("joint command after handoff",
+                        lambda cmd: gains(cmd, 12.0, 0.4) and not any(cmd.torque), start + 1)
+    fold = find_sample("folded pose", lambda cmd: matches(cmd.position, folded) and not any(cmd.velocity), ready + 1)
+    center = find_sample("centered pose", lambda cmd: matches(cmd.position, centered) and not any(cmd.velocity), fold + 1)
     damp = find_sample("increased damping", lambda cmd: gains(cmd, 0.0, 0.8), center + 1)
     release = find_sample("zero gains", lambda cmd: gains(cmd, 0.0, 0.0), damp + 1)
 
-    for _, cmd in trace[start:fold + 1]:
+    for i in range(start, ready):
+        previous, cmd = trace[i - 1][1], trace[i][1]
+        assert all(2.0 <= kp <= 12.0 for kp in cmd.kp)
+        assert all(kp >= old for kp, old in zip(cmd.kp, previous.kp))
+        assert all(abs(velocity) <= 2.0 + 1e-6 for velocity in cmd.velocity)
+    for _, cmd in trace[ready:fold + 1]:
         assert matches(cmd.position[0::3], initial[0::3])
     for _, cmd in trace[fold:center + 1]:
         assert matches(cmd.position[1::3], folded[1::3])
         assert matches(cmd.position[2::3], folded[2::3])
-    for _, cmd in trace[start:damp]:
+    for _, cmd in trace[ready:damp]:
         assert gains(cmd, 12.0, 0.4)
+        assert not any(cmd.torque)
+    assert any(any(cmd.velocity[1::3]) for _, cmd in trace[ready:fold])
+    assert any(any(cmd.velocity[0::3]) for _, cmd in trace[fold:center])
     for _, cmd in trace[damp:release]:
         assert gains(cmd, 0.0, 0.8) and matches(cmd.position, folded)
-    for _, cmd in trace[start:release + 1]:
+    for _, cmd in trace[center:release + 1]:
         assert not any(cmd.velocity) and not any(cmd.torque)
 
     for first, last, expected in ((start, fold, 2.0), (fold, center, 0.5), (damp, release, 0.5)):
@@ -729,12 +791,12 @@ def run_node(executable, run_test, *, servo_url):
         env["LCM_DEFAULT_URL"] = url
 
     with ExitStack() as stack:
-        if run_test in (exercise, exercise_switch_kin_sch):
+        if run_test in (exercise, exercise_estimator, exercise_switch_kin_sch):
             config = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             shutil.copytree(Path(__file__).resolve().parents[2] / "config", config, dirs_exist_ok=True)
             robot = config / "robot.yaml"
             settings = re.sub(r"(?m)^(\s*)debug_mode:.*$", r"\1debug_mode: true", robot.read_text())
-            if run_test == exercise:
+            if run_test in (exercise, exercise_estimator):
                 # Фиксируем пороги сценария независимо от пользовательской настройки робота.
                 for key, thresholds in (
                     ("recovery_entry", "{position_m: 0.10, velocity_mps: 0.20}"),
@@ -791,7 +853,9 @@ if __name__ == "__main__":
         from mors_msgs import robot_state_msg as RobotState
         from mors_msgs import wbc_cmd_msg as WbcCommand
 
-        if sys.argv[4:] == ["switch_kin_sch"]:
+        if sys.argv[4:] == ["estimator"]:
+            run_node(executable, exercise_estimator, servo_url=True)
+        elif sys.argv[4:] == ["switch_kin_sch"]:
             run_node(executable, exercise_switch_kin_sch, servo_url=True)
         else:
             run_node(executable, exercise, servo_url=False)

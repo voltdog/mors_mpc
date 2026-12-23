@@ -51,7 +51,7 @@ private:
     void start_height(double now, double from_z, double target_z);
     BodyHeightCommand height_command(double now, const Eigen::Vector2d& tilt) const;
     void update_tilt(double right, double left, double dt);
-    void start_restore(double now, double from_z, const LocomotionSetpoints& setpoints);
+    void start_restore(const RobotStateSnapshot& state, double from_z, const LocomotionSetpoints& setpoints);
     double return_height(const LocomotionSetpoints& setpoints) const;
 
     LocomotionControlBase& controller_;
@@ -64,9 +64,10 @@ private:
     double restore_duration_s_ = 0.0;
     double phase_start_s_ = 0.0;
     std::optional<double> last_state_at_s_;
-    std::optional<double> stable_since_s_, lost_support_since_s_;
+    std::optional<double> stable_since_s_;
     bool height_started_ = false;
     double initial_z_ = 0.0;
+    Eigen::Vector2d initial_offset_xy_, restore_from_xy_, restore_delta_xy_;
     Eigen::Vector2d initial_roll_pitch_ = Eigen::Vector2d::Zero();
     double restore_start_s_ = 0.0;
     double support_z_ = 0.0;

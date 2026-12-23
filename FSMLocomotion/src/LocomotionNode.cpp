@@ -172,6 +172,11 @@ StandupConfig load_standup_config(const std::filesystem::path& config_path) {
     const auto config = YAML::LoadFile((config_path / "locomotion_controller.yaml").string());
     standup.max_joint_speed_rad_s = read_setting(config["standup"], "max_joint_speed_rad_s",
                                                 standup.max_joint_speed_rad_s);
+    standup.non_x_max_joint_speed_rad_s = read_setting(config["standup"], "non_x_max_joint_speed_rad_s",
+                                                      standup.non_x_max_joint_speed_rad_s);
+    standup.abad_speed_scale = read_setting(config["standup"], "abad_speed_scale", standup.abad_speed_scale);
+    standup.support_max_joint_speed_rad_s = read_setting(config["standup"], "support_max_joint_speed_rad_s",
+                                                        standup.max_joint_speed_rad_s);
     return standup;
 }
 
@@ -254,7 +259,7 @@ void LocomotionNode::update_status(const std::optional<RobotStateSnapshot>& obse
     const auto& q = body.orientation_quaternion;
     const Eigen::Quaterniond world_from_body(q[3], q[0], q[1], q[2]);
     const double norm = world_from_body.norm();
-    if (std::isfinite(norm) && norm > 1e-6) 
+    if (status_.safety.estimator_ready && std::isfinite(norm) && norm > 1e-6)
     {
         const Eigen::Vector3d velocity = world_from_body.normalized().conjugate() * body.lin_vel;
         status_.vx = velocity.x();
@@ -460,7 +465,7 @@ void LocomotionNode::step() {
     update_status(observation, now_s);
     process_mode_commands(mode_commands);
 
-    const bool telemetry_valid = observation && !status_.safety.telemetry_fault;
+    const bool telemetry_valid = observation && status_.safety.estimator_ready && !status_.safety.telemetry_fault;
     const auto* estimate = telemetry_valid && !status_.safety.joint_fault ? &observation->body : nullptr;
 
     select_effective_mode(setpoints, estimate, now_s);

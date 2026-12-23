@@ -122,6 +122,7 @@ void all_plans_and_trajectories() {
             Controller controller;
             controller.enable_outputs();
             auto state = observation(initial);
+            state.legs.contacts.assign(4, false);
             state.body.pos.z() = preparation_height;
             const Eigen::Vector2d initial_tilt{0.04, -0.08};
             state.body.orientation.head<2>() = initial_tilt;
@@ -261,6 +262,7 @@ struct Fixture {
         state = observation(pose(scheme_mask(0)));
         controller.set_robot_state(state);
         controller.enable_outputs();
+        status.safety.estimator_ready = true;
         fsm.state_id = StateID::STANDING;
     }
     void tick() {
@@ -290,6 +292,33 @@ struct Fixture {
     LocomotionSetpoints setpoints;
     bool track_height = true, track_tilt = true, track_joints = true;
 };
+
+void restore_xy_relative_to_feet() {
+    Fixture test;
+    test.state.body.pos.head<2>() << .025, -.010;
+    test.state.legs.r1_pos.head<2>() << .04, .02;
+    require(!test.fsm.start_switch_kinematics(KneeScheme::back), "Cannot start XY restoration test");
+    bool shifted = false, moving = false;
+    for (int i = 0; i < 500 && test.fsm.state_id == StateID::ACTION; ++i) {
+        if (!shifted && test.controller.source() == Controller::joints_input) {
+            test.state.body.pos.head<2>() << .070, -.030;
+            test.state.legs.l2_pos.head<2>() += Eigen::Vector2d(.020, -.008);
+            shifted = true;
+        }
+        test.controller.robot_ready = test.controller.joint_ready = true;
+        test.tick();
+        const auto& cmd = test.controller.height;
+        if (cmd && cmd->world_xy_m && cmd->velocity_xy_mps.x() < -1e-6) {
+            require(cmd->velocity_xy_mps.y() > 0.0 && cmd->world_xy_m->x() > .030 &&
+                    cmd->world_xy_m->x() < .070, "Incorrect XY return direction");
+            moving = true;
+        }
+    }
+    require(moving && test.fsm.state_id == StateID::STANDING, "Missing XY restoration");
+    const auto& last = test.controller.heights.back().second;
+    require(last.world_xy_m && last.world_xy_m->isApprox(Eigen::Vector2d(.030, -.012)) &&
+            last.velocity_xy_mps.isZero(), "Incorrect final pose relative to feet");
+}
 
 void fsm_guards_and_completion() {
     for (auto state : {StateID::IDLE, StateID::STANDUP, StateID::LOCOMOTION, StateID::LAYDOWN,
@@ -460,8 +489,8 @@ void height_profiles_and_gates() {
     require(!contact.fsm.start_switch_kinematics(KneeScheme::outside), "Cannot start contact test");
     contact.state.legs.contacts[0] = false;
     for (int i = 0; i < 8 && contact.fsm.state_id == StateID::ACTION; ++i) contact.tick();
-    require(contact.fsm.state_id == StateID::FAILURE && contact.safety.fault()->code == "SWITCH_KIN_SCH_CONTACT_LOST",
-            "Height motion ignored lost support");
+    require(contact.fsm.state_id == StateID::ACTION && !contact.safety.fault(),
+            "Missing contact interrupted knee switch");
 }
 
 void knee_feedback_timeouts() {
@@ -681,6 +710,7 @@ void controller_timeout_and_abort() {
 int main() {
     try {
         all_plans_and_trajectories();
+        restore_xy_relative_to_feet();
         fsm_guards_and_completion();
         invalid_input();
         height_profiles_and_gates();

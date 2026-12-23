@@ -132,10 +132,6 @@ add_library(state_estimator_contact_source src/contact_source.cpp)
 target_include_directories(state_estimator_contact_source PUBLIC include)
 target_compile_features(state_estimator_contact_source PUBLIC cxx_std_20)
 
-add_library(state_estimator_robot_state_source src/robot_state_source.cpp)
-target_include_directories(state_estimator_robot_state_source PUBLIC include)
-target_compile_features(state_estimator_robot_state_source PUBLIC cxx_std_20)
-
 add_library(state_estimator_sensor_readiness src/sensor_readiness.cpp)
 target_include_directories(state_estimator_sensor_readiness PUBLIC include)
 target_link_libraries(state_estimator_sensor_readiness PUBLIC Threads::Threads)
@@ -171,7 +167,6 @@ set(EXEC_SOURCES
 add_executable(${PROJECT_NAME} ${EXEC_SOURCES})
 target_link_libraries(${PROJECT_NAME}
   state_estimator_contact_source
-  state_estimator_robot_state_source
   state_estimator_sensor_readiness_config
   state_estimator_robot_state_publication
   state_estimator_heightmap_residual
@@ -202,9 +197,17 @@ lcm_target_link_libraries(${PROJECT_NAME} messages-cpp ${LCM_NAMESPACE}lcm)
 
 include(CTest)
 if(BUILD_TESTING)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME estimator_lifecycle_test
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/estimator_lifecycle_test.py
+      --binary $<TARGET_FILE:${PROJECT_NAME}>
+      --root ${CMAKE_CURRENT_SOURCE_DIR}/..
+      --lcm-gen $<TARGET_FILE:${LCM_NAMESPACE}lcm-gen>)
+  set_tests_properties(estimator_lifecycle_test PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+
   add_executable(robot_state_publication_test tests/robot_state_publication_test.cpp)
   target_link_libraries(robot_state_publication_test PRIVATE
-    state_estimator_robot_state_publication state_estimator_robot_state_source)
+    state_estimator_robot_state_publication)
   add_test(NAME robot_state_publication_test COMMAND robot_state_publication_test)
   set_tests_properties(robot_state_publication_test PROPERTIES TIMEOUT 10)
 
@@ -216,10 +219,6 @@ if(BUILD_TESTING)
   target_link_libraries(sensor_readiness_config_test PRIVATE
     state_estimator_sensor_readiness_config)
   add_test(NAME sensor_readiness_config_test COMMAND sensor_readiness_config_test)
-
-  add_executable(robot_state_source_test tests/robot_state_source_test.cpp)
-  target_link_libraries(robot_state_source_test PRIVATE state_estimator_robot_state_source)
-  add_test(NAME robot_state_source_test COMMAND robot_state_source_test)
 
   add_executable(worker_threads_test tests/worker_threads_test.cpp)
   target_link_libraries(worker_threads_test PRIVATE Threads::Threads)

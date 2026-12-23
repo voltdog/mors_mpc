@@ -16,7 +16,7 @@ lcm_msgs/mors_msgs/
 tests/
 !StateEstimator/tests/
 StateEstimator/tests/*
-!StateEstimator/tests/robot_state_source_test.cpp
+!StateEstimator/tests/estimator_lifecycle_test.py
 !StateEstimator/tests/worker_threads_test.cpp
 !StateEstimator/tests/sensor_readiness_test.cpp
 !StateEstimator/tests/sensor_readiness_config_test.cpp

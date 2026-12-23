@@ -14,6 +14,7 @@ public:
     LocomotionControllerMPC(const std::filesystem::path& config, LCMExchanger& exchange);
     ~LocomotionControllerMPC() override;
 
+    void set_robot_state(const RobotStateSnapshot& state) override;
     void set_data_input_mode(const uint8_t& mode) override;
     void begin_input_handoff(std::uint8_t mode, double duration_s, double max_joint_speed_rad_s) override;
     bool joints_control_ready() const override;
@@ -43,6 +44,7 @@ private:
     std::unique_ptr<Impl> impl_;
     bool accept_input(uint8_t mode);
     void commit_robot_command(const RobotData* cmd);
+    void inhibit_estimator_fault();
     void check_deadline();
     void wbic_tick();
     void run(std::stop_token stop) override;

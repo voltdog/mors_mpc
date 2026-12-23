@@ -148,6 +148,10 @@ bool RobotFSM::transition_to(StateID next_state) {
         last_blocked_ = edge;
         return false;
     }
+    if (next_state == StateID::STANDING && !status.safety.estimator_ready) {
+        enter_failure(estimator_fault(monotonic_seconds()));
+        return false;
+    }
     // Уже проверенные углы начинают действовать в момент выхода из STANDUP.
     if (checks_joint_limits(next_state) && status.safety.joint_fault) {
         enter_failure(*status.safety.joint_fault);
@@ -213,6 +217,10 @@ void RobotFSM::enforce_safety() {
     {
         enter_failure(*status.safety.telemetry_fault);
     } 
+    else if ((state_id == StateID::STANDING || state_id == StateID::LOCOMOTION) &&
+             !status.safety.estimator_ready) {
+        enter_failure(estimator_fault(monotonic_seconds()));
+    }
     else if (checks_joint_limits(state_id) && status.safety.joint_fault) 
     {
         enter_failure(*status.safety.joint_fault);

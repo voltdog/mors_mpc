@@ -10,7 +10,6 @@
 #include <lcm/lcm-cpp.hpp>
 #include "mors_msgs/imu_lcm_data.hpp"
 #include "mors_msgs/servo_state_msg.hpp"
-#include "mors_msgs/odometry_msg.hpp"
 #include "mors_msgs/robot_state_msg.hpp"
 #include "Robot.hpp"
 #include "system_functions.hpp"

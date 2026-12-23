@@ -6,26 +6,21 @@
 
 #include <lcm/lcm-cpp.hpp>
 
-#include <optional>
 #include <string>
 
 namespace state_estimator_hmb
 {
 
-// Called only by the estimator thread. Retains the last successful primary packet.
+// Called only by the estimator thread, including ticks without a valid body estimate.
 class RobotStatePublication final
 {
 public:
-    RobotStatePublication(lcm::LCM& publisher, std::string primary_channel);
+    explicit RobotStatePublication(lcm::LCM& publisher);
     void Publish(const std::string& channel, mors_msgs::robot_state_msg message,
                  const SensorReadiness::Readiness& readiness);
-    // False means no primary packet exists yet; build one from the last pose.
-    bool PublishT265Failure(SensorReadiness::Readiness readiness);
 
 private:
     lcm::LCM& publisher_;
-    const std::string primary_channel_;
-    std::optional<mors_msgs::robot_state_msg> last_primary_;
 };
 
 }  // namespace state_estimator_hmb

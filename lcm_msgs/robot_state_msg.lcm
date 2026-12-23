@@ -40,7 +40,12 @@ struct robot_state_msg
 {
     int64_t timestamp;    // Unix time in ns
     Body body;            // wrt global
-    Legs legs;            // wrt body
+    Legs legs;            // foot positions/velocities wrt global, valid when readiness[18]
     Joints joints;        // servo states
-    boolean readiness[19]; // readiness of sensors in the order: depth camera [0], imu [1], motors [2-13], contact sensor R1 [14], contact sensor L1 [15], contact sensor R2 [16], contact sensor L2 [17], t265 [18]
+    // Sensor readiness: depth camera [0], imu [1], motors [2-13],
+    // contact sensors R1 [14], L1 [15], R2 [16], L2 [17].
+    // [18]: Kalman position/linear velocity valid on this tick with fresh inputs.
+    // If false: body.position/lin_vel are zero before initialization, then retain
+    // their last valid estimate. World foot positions/velocities are not valid.
+    boolean readiness[19];
 }

@@ -15,6 +15,7 @@ std::optional<std::string> ActionState::prepare(KneeScheme scheme) {
     const auto& plan = std::get<SwitchKinSchPlan>(result);
     const auto diagnostics = fsm.safety_monitor.evaluate(state, monotonic_seconds());
     if (diagnostics.telemetry_fault) return diagnostics.telemetry_fault->description;
+    if (!diagnostics.estimator_ready) return "Kalman estimate not ready";
     if (diagnostics.joint_fault) return diagnostics.joint_fault->description;
     auto target = *state;
     target.joints.position = plan.target;

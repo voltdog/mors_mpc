@@ -19,12 +19,10 @@ constexpr double max_pitch_rad = 0.70;
 constexpr double max_roll_correction_rad = 0.08;
 constexpr double pitch_rate_rad_s = 1.03;
 constexpr double tilt_timeout_s = 7.0;
-constexpr double contact_loss_s = 0.08;
 constexpr std::array feet{&LegData::r1_pos, &LegData::l1_pos, &LegData::r2_pos, &LegData::l2_pos};
 
-bool all_contacts(const RobotStateSnapshot& state) {
-    return state.legs.contacts.size() == NUM_LEGS &&
-        std::ranges::all_of(state.legs.contacts, [](bool contact) { return contact; });
+Eigen::Vector3d foot_center(const LegData& legs) {
+    return (legs.r1_pos + legs.l1_pos + legs.r2_pos + legs.l2_pos) / NUM_LEGS;
 }
 
 } // namespace
@@ -79,7 +77,6 @@ void SwitchKinSchAction::reset(const SwitchKinSchPlan& plan) {
     first_leg_ = 0;
     last_state_at_s_.reset();
     stable_since_s_.reset();
-    lost_support_since_s_.reset();
     height_started_ = false;
 }
 
@@ -121,7 +118,11 @@ void SwitchKinSchAction::update_tilt(double right, double left, double dt) {
     tilt_ref_.y() = std::clamp(tilt_ref_.y() + direction * rate * dt, -max_pitch_rad, max_pitch_rad);
 }
 
-void SwitchKinSchAction::start_restore(double now, double from_z, const LocomotionSetpoints& setpoints) {
+void SwitchKinSchAction::start_restore(const RobotStateSnapshot& state, double from_z,
+                                       const LocomotionSetpoints& setpoints) {
+    const double now = state.received_at_s;
+    restore_from_xy_ = state.body.pos.head<2>();
+    restore_delta_xy_ = foot_center(state.legs).head<2>() + initial_offset_xy_ - restore_from_xy_;
     phase_ = Phase::restore_height;
     restore_start_s_ = now;
     start_height(now, from_z, return_height(setpoints));
@@ -161,9 +162,11 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
     const auto state = controller_.robot_state();
     if (!state || !std::isfinite(state->received_at_s) || !state->joints.position.allFinite() ||
         !state->body.pos.allFinite() || !state->body.orientation.allFinite() ||
-        !state->body.lin_vel.allFinite() || state->legs.contacts.size() != NUM_LEGS) {
+        !state->body.lin_vel.allFinite()) {
         return SafetyFault{"SWITCH_KIN_SCH_STATE", "Missing or invalid robot observation", monotonic_seconds()};
     }
+    if (!state->estimator_ready() && phase_ != Phase::take_over && phase_ != Phase::switch_pair)
+        return estimator_fault(state->received_at_s);
     if (setpoints.adaptation_type > NOADAPT)
         return SafetyFault{"SWITCH_KIN_SCH_HEIGHT", "Invalid height adaptation type", state->received_at_s};
     for (auto foot : feet) {
@@ -174,23 +177,14 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
     if (last_state_at_s_ && now <= *last_state_at_s_) return Progress::running;
     const double dt = now - last_state_at_s_.value_or(now);
     last_state_at_s_ = now;
-    const bool supported = all_contacts(*state);
-    if (supported) {
-        lost_support_since_s_.reset();
-    } else {
-        if (!lost_support_since_s_) lost_support_since_s_ = now;
-        if (now - *lost_support_since_s_ >= contact_loss_s)
-            return SafetyFault{"SWITCH_KIN_SCH_CONTACT_LOST", "Lost support during knee switch", now};
-    }
 
     if (phase_ == Phase::prepare_height || phase_ == Phase::restore_height) {
         if (!height_started_) {
             initial_z_ = state->body.pos.z();
             initial_roll_pitch_ = state->body.orientation.head<2>();
-            support_z_ = 0.0;
-            for (auto foot : feet) {
-                support_z_ += (state->legs.*foot).z() / NUM_LEGS;
-            }
+            const auto center = foot_center(state->legs);
+            support_z_ = center.z();
+            initial_offset_xy_ = state->body.pos.head<2>() - center.head<2>();
             start_height(now, initial_z_, support_z_ + config_.preparation_height_m);
         }
         if (!std::isfinite(height_duration_s_) || !std::isfinite(height_target_z_) || height_target_z_ <= support_z_) {
@@ -202,6 +196,8 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
             // Release once, even if a new height command retargets the descent.
             const double u = std::clamp((now - restore_start_s_) / restore_duration_s_, 0.0, 1.0);
             const double blend = u * u * (3.0 - 2.0 * u);
+            command.world_xy_m = restore_from_xy_ + blend * restore_delta_xy_;
+            command.velocity_xy_mps = (6.0 * u * (1.0 - u) / restore_duration_s_) * restore_delta_xy_;
             if (setpoints.robot_cmd_received_at_s) {
                 command.roll_pitch_rad = handoff_tilt_;
                 command.roll_pitch_weight = 1.0 - blend;
@@ -222,7 +218,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
                 return Progress::running;
             }
         }
-        if (supported && std::abs(state->body.pos.z() - height_target_z_) <= height_tolerance_m &&
+        if (std::abs(state->body.pos.z() - height_target_z_) <= height_tolerance_m &&
             std::abs(state->body.lin_vel.z()) <= height_speed_tolerance_mps) {
             if (!stable_since_s_) stable_since_s_ = now;
             const double hold_s = phase_ == Phase::restore_height ? restore_hold_s : settle_hold_s;
@@ -237,7 +233,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
                     if (const auto fault = safety.evaluate(target, now).joint_fault) return *fault;
                     if ((plan_.target - plan_.initial).isZero(0.0)) {
                         handoff_tilt_ = state->body.orientation.head<2>();
-                        start_restore(now, height_target_z_, setpoints);
+                        start_restore(*state, height_target_z_, setpoints);
                     } else {
                         first_leg_ = plan_.initial.head<6>() == plan_.target.head<6>() ? 2 : 0;
                         phase_ = Phase::tilt;
@@ -275,8 +271,8 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
         if (now - phase_start_s_ > tilt_timeout_s)
             return SafetyFault{"SWITCH_KIN_SCH_TILT_TIMEOUT", "Knee extension threshold not reached", now};
 
-        if (std::max(right, left) > config_.knee_threshold_rad || !supported) {
-            if (supported) update_tilt(right, left, dt);
+        if (std::max(right, left) > config_.knee_threshold_rad) {
+            update_tilt(right, left, dt);
             controller_.set_body_height_override(height_command(now, tilt_ref_));
             standing_command(setpoints);
             return Progress::running;
@@ -322,7 +318,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
         controller_.set_joints_cmd(command);
         if (elapsed < duration) return Progress::running;
 
-        bool reached = supported;
+        bool reached = true;
         for (int leg = first_leg_; leg < first_leg_ + 2; ++leg) {
             const int k = 3 * leg + 2;
             reached &= q(k) * plan_.target(k) > 0.0 && std::abs(q(k)) >= 0.5 * std::abs(plan_.target(k));
@@ -333,6 +329,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
             return SafetyFault{"SWITCH_KIN_SCH_KNEE", "Knees did not reach the requested branch", now};
         if (!stable_since_s_ || now - *stable_since_s_ < settle_hold_s) return Progress::running;
 
+        if (!state->estimator_ready()) return estimator_fault(now);
         controller_.begin_input_handoff(LocomotionControlBase::robot_input,
                                         config_.handoff_s, config_.max_joint_speed_rad_s);
         controller_.set_locomotion_mode(LocomotionControlBase::standing_mode);
@@ -358,7 +355,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
         tilt_ref_ = handoff_tilt_;
         start_height(now, handoff_z_, support_z_ + config_.preparation_height_m);
     } else {
-        start_restore(now, handoff_z_, setpoints);
+        start_restore(*state, handoff_z_, setpoints);
     }
     return Progress::running;
 }

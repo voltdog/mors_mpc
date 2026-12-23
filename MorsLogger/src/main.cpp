@@ -102,6 +102,12 @@ int main(int argc, char* argv[]) {
             lcmExch.getPhaseSig(phase, phi);
         }
 
+        for (const auto& event : lcmExch.takeRobotModeEvents())
+        {
+            std::visit([&](const auto& message) { csv.write_robot_mode(event.time, message); },
+                       event.message);
+        }
+
         // save arrays
         csv.write_servo_state(t, servo_state);
         csv.write_servo_cmd(t, servo_cmd);

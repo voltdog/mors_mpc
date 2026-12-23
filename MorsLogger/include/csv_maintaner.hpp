@@ -22,6 +22,9 @@ namespace mors_msgs {
 class dcm_debug_msg;
 class dcm_com_trajectory_msg;
 class footsteps_msg;
+class robot_mode_cmd_msg;
+class robot_mode_state_msg;
+class robot_mode_result_msg;
 }
 
 class CSVMaintainer
@@ -31,6 +34,9 @@ class CSVMaintainer
         ~CSVMaintainer();
 
         void init();
+        void write_robot_mode(double time, const mors_msgs::robot_mode_cmd_msg& msg);
+        void write_robot_mode(double time, const mors_msgs::robot_mode_state_msg& msg);
+        void write_robot_mode(double time, const mors_msgs::robot_mode_result_msg& msg);
         
         void write_servo_state(double time, ServoData& servo_state);
         void write_servo_state_filt(double time, ServoData& servo_state_filt);
@@ -66,6 +72,8 @@ class CSVMaintainer
         CSVWriter robot_state_csv, robot_state_check_csv, robot_cmd_csv;
         CSVWriter phase_sig_csv;
         std::ofstream dcm_debug_csv, dcm_com_trajectory_csv, footstep_sequence_csv;
+
+        std::ofstream robot_mode_cmd_csv, robot_mode_state_csv, robot_mode_result_csv;
 
         string log_root, log_folder;
         string servo_state_addr, servo_cmd_addr, imu_data_addr, mpc_cmd_addr, wbc_cmd_addr, grf_cmd_addr;

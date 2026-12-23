@@ -1,8 +1,6 @@
 #ifndef STATE_ESTIMATOR_HMB_SENSOR_READINESS_HPP
 #define STATE_ESTIMATOR_HMB_SENSOR_READINESS_HPP
 
-#include "robot_state_source.hpp"
-
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -25,7 +23,6 @@ struct SensorReadinessConfig
     double imu_frequency_hz{500.0};
     double servo_frequency_hz{1000.0};
     double contact_frequency_hz{600.0};
-    double t265_frequency_hz{200.0};
 
     void Validate() const;
 };
@@ -36,6 +33,7 @@ public:
     using Clock = std::chrono::steady_clock;
     using TimePoint = Clock::time_point;
     using Readiness = std::array<bool, 19>;
+    static constexpr std::size_t kKalmanReadyIndex = 18;
 
     explicit SensorReadiness(SensorReadinessConfig config = {});
 
@@ -43,10 +41,9 @@ public:
     void OnServo(std::span<const float, 12> position, TimePoint now = Clock::now());
     void OnContacts(std::span<const int8_t, 4> readiness, TimePoint now = Clock::now());
     void OnDepthFrame(TimePoint now = Clock::now());
-    void OnT265Pose(TimePoint now = Clock::now());
     void SetDepthHealthy(bool healthy);
-    void SetT265State(T265State state);
 
+    // The estimator fills bit 18 after the current Kalman update.
     [[nodiscard]] Readiness GetReadiness(TimePoint now = Clock::now());
 
 private:
@@ -74,12 +71,9 @@ private:
     Stream imu_;
     Stream servo_;
     Stream contacts_;
-    Stream t265_;
     bool imu_valid_{false};
     std::array<bool, 4> contacts_valid_{};
     bool depth_healthy_{false};
-    bool t265_healthy_{false};
-    bool t265_startup_failed_{false};
     std::optional<TimePoint> encoders_started_;
     std::deque<EncoderSample> encoder_samples_;
 };
