@@ -541,10 +541,10 @@
         <!-- <mass value="0.392"/> -->
         <!-- <inertia ixx="0.000535444" ixy="0.000002528" ixz="0.000027823"
                iyy="0.000553918" iyz="-0.000001954" izz="0.000329191"/> -->
-        <origin xyz="-0.0111 0 -0.0056" rpy="0 0 0"/>
+        <origin xyz="-0.002477 -0.008 -0.014530" rpy="0 0 0"/>
         <mass value="0.162"/>
-        <inertia ixx="0.000095" ixy="0.0" ixz="-0.000008"
-                 iyy="0.000052" iyz="0.0" izz="0.000107"/>
+        <inertia ixx="0.000116" ixy="0.0" ixz="-0.000008"
+                 iyy="0.000105" iyz="0.0" izz="0.000134"/>
         </inertial>
 
         <visual>
@@ -566,6 +566,7 @@
     <joint name="front_sensor_module_joint" type="fixed">
         <parent link="base_link"/>
         <child link="front_sensor_module"/>
-        <origin xyz="0.24663 0 0.10151" rpy="0 0 0"/>
+        <!-- <origin xyz="0.24663 0 0.10151" rpy="0 0 0"/> 0.2491, 0.0, 0.1201 -->
+        <origin xyz="0.2491 0.0 0.1201" rpy="0 0 0"/>
     </joint>
 </robot>
