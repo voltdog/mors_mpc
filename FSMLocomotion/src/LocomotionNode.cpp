@@ -79,11 +79,19 @@ double read_setting(const YAML::Node& section, const char* key, double fallback)
     return fallback;
 }
 
+int speed_window_samples(const YAML::Node& section) {
+    if (section && section["speed_window_samples"]) {
+        return section["speed_window_samples"].as<int>();
+    }
+    return kDefaultSpeedWindowSamples;
+}
+
 LocomotionTransitionConfig load_transition_config(const YAML::Node& section) {
     if (section && !section.IsMap()) {
         throw std::invalid_argument("fsm_locomotion must be a mapping");
     }
     LocomotionTransitionConfig config;
+    config.speed_window_samples = speed_window_samples(section);
     config.command_timeout_s = read_setting(section, "command_timeout_s", config.command_timeout_s);
     config.start_linear_mps = read_setting(section, "start_linear_mps", config.start_linear_mps);
     config.start_yaw_radps = read_setting(section, "start_yaw_radps", config.start_yaw_radps);
@@ -109,6 +117,7 @@ LocomotionTransitionConfig load_transition_config(const YAML::Node& section) {
 
 GaitStopConfig load_gait_stop_config(const YAML::Node& section) {
     GaitStopConfig config;
+    config.speed_window_samples = speed_window_samples(section);
     if (section) {
         const auto stop = section["gait_stop"];
         config.linear_mps = read_setting(stop, "linear_mps", config.linear_mps);
@@ -198,14 +207,12 @@ SwitchKinSchConfig load_switch_kin_sch_config(const std::filesystem::path& confi
     SwitchKinSchConfig result;
     result.thigh_m = robot["l2"].as<double>();
     result.shank_m = robot["l3"].as<double>();
-    result.knee_threshold_rad = read_setting(section, "knee_threshold_rad", result.knee_threshold_rad);
     result.kp = read_setting(section, "kp", result.kp);
     result.kd = read_setting(section, "kd", result.kd);
     result.max_joint_speed_rad_s = read_setting(section, "max_joint_speed_rad_s", result.max_joint_speed_rad_s);
-    result.handoff_s = read_setting(section, "handoff_s", result.handoff_s);
-    result.preparation_height_m = read_setting(section, "preparation_height_m", result.preparation_height_m);
+    result.tilt_speed_scale = read_setting(section, "tilt_speed_scale", result.tilt_speed_scale);
+    result.restore_time_scale = read_setting(section, "restore_time_scale", result.restore_time_scale);
     result.max_body_height_speed_mps = read_setting(section, "max_body_height_speed_mps", result.max_body_height_speed_mps);
-    result.height_motion_min_s = read_setting(section, "height_motion_min_s", result.height_motion_min_s);
     return result;
 }
 

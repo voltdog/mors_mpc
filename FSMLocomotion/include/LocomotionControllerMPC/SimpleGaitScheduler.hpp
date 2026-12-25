@@ -3,9 +3,7 @@
 
 #include <Eigen/Dense>
 #include <boost/numeric/odeint.hpp>
-#include <array>
 #include <cmath>
-#include <optional>
 #include <vector>
 
 #include "structs.hpp"
@@ -16,12 +14,6 @@ using namespace Eigen;
 
 class SimpleGaitScheduler {
 public:
-    struct Phase {
-        double phi = 0.0;
-        std::array<double, NUM_LEGS> swing_advance{};
-        double resume_delay_s = 0.0;
-    };
-
     SimpleGaitScheduler();
     SimpleGaitScheduler(double dt);
 
@@ -33,15 +25,11 @@ public:
 
     void reset();
     void reset_mpc_table();
-    void step(bool standing, std::vector<int>& leg_state, std::vector<double>& leg_phase);
-    // После обработки касаний отменяет только новые отрывы. Возвращает признак тайм-аута.
-    bool guard_liftoff(double now_s, double timeout_s, double load_time_s,
-                       const std::vector<bool>& active, const std::vector<int>& previous,
-                       std::vector<int>& state, std::vector<double>& leg_phase);
+    void step(double t, bool standing, std::vector<int>& leg_state, std::vector<double>& leg_phase);
     void setMpcParams(double dt_mpc, int n_horizon);
-    void getMpcTable(Phase phase, bool standing, const std::vector<int>& current_leg_state,
+    void getMpcTable(double phi0, bool standing, const std::vector<int>& current_leg_state,
                      const vector<bool>& active_legs, vector<int>& gait_table);
-    Phase phase() const { return phase_; }
+    double get_phi();
 
 private:
     double T_st_;
@@ -67,9 +55,8 @@ private:
     bool pre_standing = true;
     double t_offset, t_start;
     double stride_freq;
-    Phase phase_;
-    double pre_phi = 0.0;
-    std::optional<double> wait_since_, landed_at_;
+    double phi, pre_phi;
+    std::vector<double> phi_;
 };
 
 #endif // SIMPLE_GAIT_SCHEDULER_HPP

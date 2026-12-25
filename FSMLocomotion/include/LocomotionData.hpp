@@ -10,6 +10,7 @@
 namespace mors::fsm {
 
 enum class LocomotionMode { STANDING, WALKING, RECOVERY };
+enum class HandoffTorque { feedforward, total };
 
 struct BodyHeightCommand {
     double world_z_m;

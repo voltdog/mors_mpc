@@ -13,7 +13,8 @@ void require(bool condition, const char* message) {
 
 class Controller : public LocomotionControlBase {
 public:
-    void begin_input_handoff(std::uint8_t mode, double duration, double speed) override {
+    void begin_input_handoff(std::uint8_t mode, double duration, double speed, HandoffTorque torque) override {
+        require(torque == HandoffTorque::feedforward, "Unexpected laydown torque blending");
         require(mode == joints_input && duration == 0.4 && speed > 0.0,
                 "Invalid laydown handoff request");
         LocomotionControlBase::begin_input_handoff(mode, duration, speed);

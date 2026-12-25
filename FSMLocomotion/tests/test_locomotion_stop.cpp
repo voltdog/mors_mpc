@@ -117,7 +117,8 @@ struct Fixture {
 };
 
 struct RecoveryFixture {
-    explicit RecoveryFixture(bool walking = false) : walking_allowed(walking) {
+    explicit RecoveryFixture(bool walking = false, LocomotionTransitionConfig config = {})
+        : monitor(config), walking_allowed(walking) {
         command.lin_vel.y() = 0.2;
         enter_recovery();
     }
@@ -287,6 +288,32 @@ void window_and_duplicates() {
     require(test.controller.stop_count == 1, "Full speed window did not allow stopping");
 }
 
+void custom_speed_window() {
+    auto config = short_hold();
+    config.speed_window_samples = 4;
+    Fixture test(config);
+    test.stop();
+    test.samples(3);
+    require(!test.controller.gait_stopped(), "Partial window allowed stopping");
+    test.status.vx = 0.12;
+    test.status.yaw_rate = -0.3;
+    test.tick();
+    require(test.controller.gait_stopped(), "Isolated speed spikes prevented stopping");
+    test.status.vx = 0.0;
+    test.status.yaw_rate = 0.3;
+    test.tick();
+    require(!test.controller.gait_stopped(), "Opposite yaw rates canceled in the window");
+    test.status.yaw_rate = 0.0;
+    test.samples(2);
+    require(!test.controller.gait_stopped(), "Yaw sample expired too early");
+    test.tick();
+    require(test.controller.gait_stopped(), "Old yaw sample did not expire");
+
+    RecoveryFixture recovery(false, {.speed_window_samples = 4});
+    recovery.remains_recovering(3);
+    require(recovery.tick() == LocomotionMode::STANDING, "Recovery ignored the configured window");
+}
+
 void average_speed_magnitudes() {
     Fixture test;
     for (int i = 0; i < 50; ++i) {
@@ -344,8 +371,8 @@ void stopping_without_robot_command() {
     require(test.controller.gait_stopped(), "Holding pose did not allow gait stop");
     const int holds = test.controller.hold_count;
     test.status.vx = 0.2;
-    test.tick();
-    require(test.controller.hold_count == holds + 1 && !test.controller.gait_stopped(),
+    test.samples(14);
+    require(test.controller.hold_count > holds && !test.controller.gait_stopped(),
             "Holding pose did not resume stepping after a speed increase");
 }
 
@@ -356,17 +383,17 @@ void resume_and_hold() {
     test.tick();
     require(test.controller.gait_stopped(), "Gait stop was not requested");
     std::this_thread::sleep_for(15ms);
-    test.status.vx = 0.05;
-    test.tick();
-    require(!test.controller.gait_stopped(), "Speed at threshold did not resume stepping");
+    test.status.vx = 0.2;
+    test.samples(14);
+    require(!test.controller.gait_stopped(), "High average speed did not resume stepping");
     require(test.controller.command.lin_vel.isZero(0.0), "Resumed gait received nonzero velocity");
     test.status.vx = 0.0;
-    test.status.yaw_rate = -0.1;
-    test.tick();
-    require(!test.controller.gait_stopped(), "Yaw at threshold allowed gait stop");
+    test.status.yaw_rate = -0.2;
+    test.samples(50);
+    require(!test.controller.gait_stopped(), "High average yaw rate allowed gait stop");
     test.status.yaw_rate = 0.0;
     test.status.contacts[2] = false;
-    test.tick();
+    test.samples(50);
     std::this_thread::sleep_for(35ms);
     test.tick();
     require(test.fsm.state_id == StateID::LOCOMOTION, "Missing contact allowed standing");
@@ -492,9 +519,10 @@ void recovery_exit_guards() {
         test.estimate.pos.x() = exit.position_m / 2.0;
         require(test.tick() == test.target_mode(), "Small position error did not allow recovery exit");
         test.estimate.lin_vel.x() = exit.velocity_mps;
-        require(test.tick() == LocomotionMode::RECOVERY, "Average hid a new longitudinal speed increase");
+        const auto expected = walking ? LocomotionMode::RECOVERY : LocomotionMode::STANDING;
+        require(test.tick() == expected, "Unexpected recovery exit on a longitudinal speed spike");
         test.estimate.lin_vel << 0.0, exit.velocity_mps, 0.0;
-        require(test.tick() == LocomotionMode::RECOVERY, "Average hid a new lateral speed increase");
+        require(test.tick() == expected, "Unexpected recovery exit on a lateral speed spike");
         test.estimate.lin_vel.setZero();
         require(test.tick() == test.target_mode(), "Low current speed did not restore recovery exit");
         test.estimate.pos << 0.03, 0.03, 0.0;
@@ -564,6 +592,15 @@ void faults_interrupt_braking() {
 }
 
 void config_validation() {
+    for (int size : {0, -1}) {
+        bool rejected = false;
+        try {
+            SpeedAverage average(size);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        require(rejected, "Nonpositive speed window was accepted");
+    }
     for (auto field : {&GaitStopConfig::linear_decel_mps2, &GaitStopConfig::yaw_decel_radps2}) {
         for (double value : {0.0, -1.0, std::numeric_limits<double>::infinity(),
                              std::numeric_limits<double>::quiet_NaN()}) {
@@ -609,6 +646,7 @@ int main() {
         braking_limits(0.03, -0.04, 0.08, config);
         finish_command_before_gait_stop();
         window_and_duplicates();
+        custom_speed_window();
         average_speed_magnitudes();
         invalid_measurements();
         stopping_without_robot_command();

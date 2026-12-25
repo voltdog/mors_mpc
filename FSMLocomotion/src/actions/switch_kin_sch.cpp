@@ -17,7 +17,6 @@ constexpr double restore_hold_s = 0.20; // Allow pitch motion to settle after th
 constexpr double height_settle_timeout_s = 2.0;
 constexpr double max_pitch_rad = 0.70;
 constexpr double max_roll_correction_rad = 0.08;
-constexpr double pitch_rate_rad_s = 1.03;
 constexpr double tilt_timeout_s = 7.0;
 constexpr std::array feet{&LegData::r1_pos, &LegData::l1_pos, &LegData::r2_pos, &LegData::l2_pos};
 
@@ -57,6 +56,13 @@ std::variant<SwitchKinSchPlan, std::string> plan_switch_kin_sch(
 SwitchKinSchAction::SwitchKinSchAction(LocomotionControlBase& controller, SwitchKinSchConfig config)
     : controller_(controller), config_(config) {
     constexpr double max_gain = std::numeric_limits<float>::max();
+    for (double value : {config_.tilt_speed_scale, config_.max_tilt_pitch_speed_rad_s,
+                         config_.min_tilt_pitch_approach_speed_rad_s, config_.max_tilt_pitch_retreat_speed_rad_s,
+                         config_.max_tilt_roll_speed_rad_s, config_.restore_pitch_speed_rad_s,
+                         config_.restore_time_scale}) {
+        if (!std::isfinite(value) || value <= 0.0)
+            throw std::invalid_argument("Invalid switch_kin_sch speed configuration");
+    }
     if (!(config_.knee_threshold_rad > 0.0 && config_.knee_threshold_rad < std::numbers::pi / 2.0) ||
         !std::isfinite(config_.thigh_m) || config_.thigh_m <= 0.0 ||
         !std::isfinite(config_.shank_m) || config_.shank_m <= 0.0 ||
@@ -105,15 +111,17 @@ BodyHeightCommand SwitchKinSchAction::height_command(double now, const Eigen::Ve
 void SwitchKinSchAction::update_tilt(double right, double left, double dt) {
     // Positive roll raises the left hip. Balance the extensions so that the
     // straighter knee does not reach the singularity while waiting for its mate.
-    const double roll_rate = std::clamp(0.85 * (left - right), -0.10, 0.10);
+    const double roll_rate = config_.tilt_speed_scale * std::clamp(0.85 * (left - right),
+        -config_.max_tilt_roll_speed_rad_s, config_.max_tilt_roll_speed_rad_s);
     tilt_ref_.x() = std::clamp(tilt_ref_.x() + roll_rate * dt,
         initial_roll_pitch_.x() - max_roll_correction_rad,
         initial_roll_pitch_.x() + max_roll_correction_rad);
 
     const double error = std::max(right, left) - config_.knee_threshold_rad;
     const double margin = std::min(right, left) - 0.8 * config_.knee_threshold_rad;
-    const double approach_rate = std::max(0.80 * error, 0.025);
-    const double rate = std::clamp(std::min(approach_rate, 0.90 * margin), -0.10, pitch_rate_rad_s);
+    const double approach_rate = std::max(0.80 * error, config_.min_tilt_pitch_approach_speed_rad_s);
+    const double rate = config_.tilt_speed_scale * std::clamp(std::min(approach_rate, 0.90 * margin),
+        -config_.max_tilt_pitch_retreat_speed_rad_s, config_.max_tilt_pitch_speed_rad_s);
     const double direction = first_leg_ == 0 ? -1.0 : 1.0;
     tilt_ref_.y() = std::clamp(tilt_ref_.y() + direction * rate * dt, -max_pitch_rad, max_pitch_rad);
 }
@@ -127,7 +135,9 @@ void SwitchKinSchAction::start_restore(const RobotStateSnapshot& state, double f
     restore_start_s_ = now;
     start_height(now, from_z, return_height(setpoints));
     restore_duration_s_ = std::max({config_.handoff_s, config_.height_motion_min_s,
-        1.5 * std::abs(handoff_tilt_.y() - initial_roll_pitch_.y()) / pitch_rate_rad_s});
+        1.5 * std::abs(handoff_tilt_.y() - initial_roll_pitch_.y()) / config_.restore_pitch_speed_rad_s});
+    restore_duration_s_ *= config_.restore_time_scale;
+    height_duration_s_ *= config_.restore_time_scale;
     height_duration_s_ = std::max(height_duration_s_, restore_duration_s_);
 }
 
@@ -288,7 +298,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
         target.joints.position = plan_.target;
         if (const auto fault = safety.evaluate(target, now).joint_fault) return *fault;
         controller_.begin_input_handoff(LocomotionControlBase::joints_input,
-                                        config_.handoff_s, config_.max_joint_speed_rad_s);
+                                        config_.handoff_s, config_.max_joint_speed_rad_s, HandoffTorque::total);
         controller_.set_joints_cmd(joint_command(q));
         stable_since_s_.reset();
         phase_ = Phase::take_over;
@@ -331,7 +341,7 @@ SwitchKinSchAction::Result SwitchKinSchAction::step(const LocomotionSetpoints& s
 
         if (!state->estimator_ready()) return estimator_fault(now);
         controller_.begin_input_handoff(LocomotionControlBase::robot_input,
-                                        config_.handoff_s, config_.max_joint_speed_rad_s);
+                                        config_.handoff_s, config_.max_joint_speed_rad_s, HandoffTorque::total);
         controller_.set_locomotion_mode(LocomotionControlBase::standing_mode);
         handoff_z_ = state->body.pos.z();
         handoff_tilt_ = state->body.orientation.head<2>();

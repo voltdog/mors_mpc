@@ -1,6 +1,6 @@
 #pragma once
 
-#include "structs.hpp"
+#include "LocomotionData.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -41,7 +41,8 @@ public:
         throw std::invalid_argument("Input handoff cannot meet joint speed limit");
     }
 
-    JointCommand sample(const JointCommand& to, double elapsed_s) const {
+    JointCommand sample(const JointCommand& to, double elapsed_s,
+                        HandoffTorque torque = HandoffTorque::feedforward) const {
         if (elapsed_s >= duration_) return to;
         const double u = std::clamp(elapsed_s / duration_, 0.0, 1.0);
         const double s = u * u * (3.0 - 2.0 * u);
@@ -54,6 +55,15 @@ public:
         command.kp = (1.0 - s) * from_.kp + s * to.kp;
         command.kd = (1.0 - s) * from_.kd + s * to.kd;
         command.torque = (1.0 - s) * from_.torque + s * to.torque;
+        if (torque == HandoffTorque::total) {
+            // Blend the two complete PD + feedforward laws at the same measured q, dq.
+            // Measured terms cancel because both gains already use the same blend.
+            const auto correction = [&](const JointCommand& endpoint) -> JointVector12d {
+                return endpoint.kp.cwiseProduct(endpoint.position - command.position)
+                     + endpoint.kd.cwiseProduct(endpoint.velocity - command.velocity);
+            };
+            command.torque += (1.0 - s) * correction(from_) + s * correction(to);
+        }
         return command;
     }
 

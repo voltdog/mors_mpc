@@ -108,6 +108,13 @@ target_link_libraries(fsm_locomotion_node PRIVATE fsm_locomotion)
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(test_joint_pd_gains tests/test_joint_pd_gains.cpp)
+  target_link_libraries(test_joint_pd_gains PRIVATE fsm_locomotion)
+  target_compile_options(test_joint_pd_gains PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall;-Wextra;-Wpedantic>)
+  add_test(NAME fsm_joint_pd_gains COMMAND test_joint_pd_gains "${config_dir}")
+  set_tests_properties(fsm_joint_pd_gains PROPERTIES TIMEOUT 30)
+
   add_executable(benchmark_convex_mpc EXCLUDE_FROM_ALL tests/benchmark_convex_mpc.cpp)
   target_compile_definitions(benchmark_convex_mpc PRIVATE FSM_DEFAULT_CONFIG_DIR="${config_dir}")
   target_link_libraries(benchmark_convex_mpc PRIVATE fsm_locomotion)

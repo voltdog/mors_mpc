@@ -81,6 +81,7 @@ fsm_locomotion:
   stop_linear_mps: 0.025
   stop_yaw_radps: 0.05
   stop_hold_s: 0.30
+  speed_window_samples: 80  # число измерений для усреднения скорости XY и модуля yaw rate
   acceleration_limits:
     linear_mps2: 0.5  # ограничение изменения уставки XY при ходьбе, м/с²
     yaw_radps2: 2.0  # ограничение изменения уставки yaw при ходьбе, рад/с²
@@ -89,9 +90,9 @@ fsm_locomotion:
     linear_mps: 0.05
     yaw_radps: 0.10
     hold_s: 0.30
-    linear_decel_mps2: 8.0  # ограничение замедления уставки XY, м/с²
-    yaw_decel_radps2: 16.0  # ограничение замедления уставки yaw, рад/с²
+    linear_decel_mps2: 4.0  # ограничение замедления уставки XY, м/с²
+    yaw_decel_radps2: 8.0  # ограничение замедления уставки yaw, рад/с²
   # Нормы ошибок положения и скорости в мировой плоскости XY.
-  recovery_entry: {position_m: 0.01, velocity_mps: 0.06} 
+  recovery_entry: {position_m: 0.1, velocity_mps: 0.1} 
   recovery_exit_walking: {position_m: 0.009, velocity_mps: 0.05}
   recovery_exit_standing: {position_m: 0.009, velocity_mps: 0.05}

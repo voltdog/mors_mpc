@@ -11,16 +11,14 @@ standup:
 switch_kin_sch:
   kp: 32.0
   kd: 0.55
-  max_joint_speed_rad_s: 1.0
-  handoff_s: 0.14  # минимальное время передачи управления, с
-  knee_threshold_rad: 0.40  # перехват, когда оба |q_knee| в паре не превышают порог, рад
-  preparation_height_m: 0.210  # над средним уровнем центров стоп при любом adaptation_type, м
-  max_body_height_speed_mps: 0.24
-  height_motion_min_s: 0.18
+  max_joint_speed_rad_s: 1.0  # скорость суставов при смене ветки и передаче управления, рад/с
+  tilt_speed_scale: 0.5  # множитель скоростей наклона перед перехватом, 0.5 замедляет вдвое
+  restore_time_scale: 1.5  # множитель времени возврата X/Y, высоты и ориентации, 2.0 замедляет вдвое
+  max_body_height_speed_mps: 0.05
 
 recovery:
-  t_sw: 0.18  # с
-  t_st: 0.25  # с
+  t_sw: 0.25  # с
+  t_st: 0.38  # с
 
 stance_controller_mpc:
   horizon: 16
@@ -28,10 +26,14 @@ stance_controller_mpc:
   f_min: 4.1898636757693115
   f_max: 80
 
-  Q: [24.15005058616386, 24.15005058616386, 48.71352227697854, # orientation
+  # Q: [24.15005058616386, 24.15005058616386, 48.71352227697854, # orientation
+  #     43.872288964585856, 43.872288964585856, 458.28937122509376, # position
+  #     0.05, 0.05, 0.2, # angular velocity #0.136
+  #     3.0, 6.0, 0.17327940542163445, 0.0] # linear velocity #12.0
+  Q: [30.0, 30.0, 48.71352227697854, # orientation
       43.872288964585856, 43.872288964585856, 458.28937122509376, # position
-      0.05, 0.05, 0.2, # angular velocity #0.136
-      3.0, 6.0, 0.17327940542163445, 0.0] # linear velocity #12.0
+      0.08, 0.08, 0.2, # angular velocity #0.136
+      7.0, 6.0, 0.4, 0.0] # linear velocity #12.0
 
   R: [0.8606370134153708, 0.8606370134153708, 0.7096321884500194,  # orientation
       0.8606370134153708, 0.8606370134153708, 0.7096321884500194,  # position
@@ -43,11 +45,11 @@ stance_controller_mpc:
 
 wbic:
   handoff_timeout_ms: 50
-  Qf_entry: 0.565 #1.0 #5.0 #
-  Qa_entry: 4.182 #4.182 #0.2 #
+  Qf_entry: 0.1 #0.565 #1.0 #5.0 #
+  Qa_entry: 1.0 #4.182 #4.182 #0.2 #
 
   body_ori_task_kp: 120.0
-  body_ori_task_kd: 26.0
+  body_ori_task_kd: 22.0
 
   body_pos_task_kp: 140.0
   body_pos_task_kd: 26.0
@@ -55,11 +57,12 @@ wbic:
   tip_pos_task_kp: 230.0
   tip_pos_task_kd: 28.0
 
-  joint_kp_stance: 2.0 #3.0 for dcm #2.0 for vision
-  joint_kd_stance: 0.4
+  # Joint PD gains: [ABAD, HIP, KNEE]
+  joint_kp_stance: [2.0, 2.0, 2.0] #3.0 for dcm #2.0 for vision
+  joint_kd_stance: [0.4, 0.4, 0.4]
 
-  joint_kp_swing: 6.0
-  joint_kd_swing: 0.25
+  joint_kp_swing: [7.5, 7.5, 7.5]
+  joint_kd_swing: [0.4, 0.4, 0.5]
 
   # ground_fric, fz_min, fz_max берутся из stance_controller_mpc (friction, f_min, f_max)
 
@@ -73,7 +76,8 @@ swing_controller:
   # Bridge, рысь [0, 0.5, 0.5, 0], adaptation_type=0.
   # vx=0.30 м/с, z=0.20 м, t_sw=0.25 с, t_st=0.425 с,
   # stride_height=0.060 м, dz_near_ground=-0.40 м/с.
-  interleave_x: [-0.01, -0.01, -0.02, -0.02]
+  # interleave_x: [-0.01, -0.01, 0.02, 0.02]
+  interleave_x: [0.0, 0.0, 0.0, 0.0]
   # interleave_y: [0.09, 0.09, 0.09, 0.09]
   interleave_y: [0.06, 0.06, 0.06, 0.06]
   dz_near_ground: -0.4 #-0.05
@@ -82,7 +86,7 @@ swing_controller:
   rising_x_proportion: 0.45  # доля пути по XY к вершине без бокового отвода [0, 1]
 
   # foot step planner
-  k1_fsp: -0.14  # при t_st=0.425 с коэффициент при измеренной скорости равен 0.0725 с
+  k1_fsp: -0.16  # при t_st=0.425 с коэффициент при измеренной скорости равен 0.0725 с
 
   # line hold controller
   # External world-frame lateral velocity correction before footstep/DCM generation.
@@ -109,8 +113,7 @@ swing_controller:
 
 gait_scheduler:
   start_td_detecting: 0.55
-  liftoff_timeout_s: 0.20   # от задержанного отрыва до обнуления скорости корпуса, с
   delta_T_gt: 1.0           # длительность плавного перехода между походками [с]
 
-  contact_debounce: 2       # больше -> надёжнее против шума, но позже ловит ранний контакт
-  vz_contact_thresh: 0.1    # меньше -> строже отсев ложных касаний (стопа должна почти стоять)
+  contact_debounce: 4       # больше -> надёжнее против шума, но позже ловит ранний контакт
+  vz_contact_thresh: 0.3   # меньше -> строже отсев ложных касаний (стопа должна почти стоять)

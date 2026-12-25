@@ -46,7 +46,7 @@ public:
     void set_observation_data(const RobotData& robot_state, const LegData& leg_state, const VectorXd& x_ref,
                         const CentroidalObservation& centroidal, const bool& en, const bool& standing,
                         const std::vector<int>& phase_signal,
-                        const SimpleGaitScheduler::Phase& gait_phase, const vector<bool>& active_legs);
+                        double gait_phase, const vector<bool>& active_legs);
     VectorXd get_ref_grf();
     std::optional<VectorXd> solution();
     void reset();
@@ -62,7 +62,7 @@ private:
     bool en;
     bool standing;
     std::vector<int> phase_signal;
-    SimpleGaitScheduler::Phase gait_phase;
+    double gait_phase = 0.0;
 
     VectorXd ref_grf;
 

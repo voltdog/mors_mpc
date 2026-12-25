@@ -13,7 +13,7 @@ void LocomotionControlBase::set_data_input_mode(const u_int8_t& input_mode)
     this->input_mode = input_mode;
 }
 
-void LocomotionControlBase::begin_input_handoff(std::uint8_t mode, double, double) {
+void LocomotionControlBase::begin_input_handoff(std::uint8_t mode, double, double, HandoffTorque) {
     set_data_input_mode(mode);
 }
 

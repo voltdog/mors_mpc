@@ -404,6 +404,7 @@ int Run()
     bool serial_error_reported = false;
     Clock::time_point next_reconnect = Clock::now();
     const mors_msgs::contact_sensor_msg fallback_message = MakeFallbackMessage();
+    contact_sensor::ContactStates contacts{};
 
     while (stop_requested == 0)
     {
@@ -480,6 +481,7 @@ int Run()
                             const auto frame_time = Clock::now();
                             if (fallback_scheduler.IsDue(frame_time))
                             {
+                                contacts = {};
                                 calibrator.ResetIncomplete();
                             }
                             fallback_scheduler.OnFrame(frame_time);
@@ -491,9 +493,8 @@ int Run()
                                 frame.readiness, calibrator);
                             const auto absolute_data =
                                 contact_sensor::AbsoluteRawData(corrected_data);
-                            const contact_sensor::ContactStates contacts =
-                                contact_sensor::DetectContacts(
-                                    absolute_data, config.thresholds);
+                            contacts = contact_sensor::DetectContacts(
+                                absolute_data, config.thresholds, config.release_thresholds, contacts);
                             Publish(
                                 publisher,
                                 contact_channel,
@@ -555,6 +556,7 @@ int Run()
         if (fallback_scheduler.IsDue(now))
         {
             diagnostics.OnFallback(now);
+            contacts = {};
             calibrator.ResetIncomplete();
             channel_diagnostics.OnFrame(
                 contact_sensor::ChannelReadiness{}, calibrator);

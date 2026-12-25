@@ -1,3 +1,4 @@
+#include "JointPdGainsYaml.hpp"
 #include <iostream>
 #include <unistd.h>
 #include <chrono>
@@ -145,10 +146,10 @@ int main() {
     wbic_thread_config.body_pos_task_kd = wbic_config["body_pos_task_kd"].as<double>();
     wbic_thread_config.tip_pos_task_kp = wbic_config["tip_pos_task_kp"].as<double>();
     wbic_thread_config.tip_pos_task_kd = wbic_config["tip_pos_task_kd"].as<double>();
-    wbic_thread_config.joint_kp_stance = wbic_config["joint_kp_stance"].as<double>();
-    wbic_thread_config.joint_kd_stance = wbic_config["joint_kd_stance"].as<double>();
-    wbic_thread_config.joint_kp_swing = wbic_config["joint_kp_swing"].as<double>();
-    wbic_thread_config.joint_kd_swing = wbic_config["joint_kd_swing"].as<double>();
+    wbic_thread_config.joint_kp_stance = mors::config::read_joint_pd_gains(wbic_config, "joint_kp_stance");
+    wbic_thread_config.joint_kd_stance = mors::config::read_joint_pd_gains(wbic_config, "joint_kd_stance");
+    wbic_thread_config.joint_kp_swing = mors::config::read_joint_pd_gains(wbic_config, "joint_kp_swing");
+    wbic_thread_config.joint_kd_swing = mors::config::read_joint_pd_gains(wbic_config, "joint_kd_swing");
     wbic_thread_config.ground_fric = friction;
     wbic_thread_config.fz_min = f_min;
     wbic_thread_config.fz_max = f_max;

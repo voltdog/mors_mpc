@@ -28,6 +28,7 @@ private:
     std::optional<RobotData> last_command_;
     double last_update_s_ = 0.0;
     SpeedAverage speed_average_;
+    SpeedAverage yaw_average_;
     bool stop_requested_ = false;
 };
 

@@ -14,11 +14,18 @@ struct SwitchKinSchConfig {
     double kp = 12.0;
     double kd = 0.4;
     double max_joint_speed_rad_s = 1.0;
-    double handoff_s = 0.4;
-    double preparation_height_m = 0.210; // Above the mean height of the four foot centers.
+    double tilt_speed_scale = 1.0;
+    double max_tilt_pitch_speed_rad_s = 1.03;
+    double min_tilt_pitch_approach_speed_rad_s = 0.025;
+    double max_tilt_pitch_retreat_speed_rad_s = 0.10;
+    double max_tilt_roll_speed_rad_s = 0.10;
+    double restore_pitch_speed_rad_s = 1.03;
+    double restore_time_scale = 1.0;
+    double handoff_s = 0.14;
+    double preparation_height_m = 0.230; // Above the mean height of the four foot centers.
     double max_body_height_speed_mps = 0.05;
-    double height_motion_min_s = 1.5;
-    double knee_threshold_rad = 0.30;
+    double height_motion_min_s = 0.18;
+    double knee_threshold_rad = 0.40;
     double thigh_m = 0.13;
     double shank_m = 0.1485;
 };

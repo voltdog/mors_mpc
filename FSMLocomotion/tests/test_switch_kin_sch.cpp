@@ -46,7 +46,8 @@ JointLimitList limits();
 class Controller : public LocomotionControlBase {
 public:
     Controller() { set_data_input_mode(robot_input); }
-    void begin_input_handoff(std::uint8_t mode, double duration, double speed) override {
+    void begin_input_handoff(std::uint8_t mode, double duration, double speed, HandoffTorque torque) override {
+        require(torque == HandoffTorque::total, "Knee switch did not request total torque blending");
         require(duration > 0.0 && speed > 0.0, "Invalid handoff request");
         LocomotionControlBase::begin_input_handoff(mode, duration, speed);
         ++handoffs;
@@ -374,6 +375,11 @@ void invalid_input() {
             "Target rejection moved robot");
     for (auto field : {&SwitchKinSchConfig::kp, &SwitchKinSchConfig::kd,
                        &SwitchKinSchConfig::max_joint_speed_rad_s, &SwitchKinSchConfig::handoff_s,
+                       &SwitchKinSchConfig::tilt_speed_scale, &SwitchKinSchConfig::max_tilt_pitch_speed_rad_s,
+                       &SwitchKinSchConfig::min_tilt_pitch_approach_speed_rad_s,
+                       &SwitchKinSchConfig::max_tilt_pitch_retreat_speed_rad_s,
+                       &SwitchKinSchConfig::max_tilt_roll_speed_rad_s, &SwitchKinSchConfig::restore_pitch_speed_rad_s,
+                       &SwitchKinSchConfig::restore_time_scale,
                        &SwitchKinSchConfig::preparation_height_m, &SwitchKinSchConfig::max_body_height_speed_mps,
                        &SwitchKinSchConfig::height_motion_min_s, &SwitchKinSchConfig::knee_threshold_rad,
                        &SwitchKinSchConfig::thigh_m, &SwitchKinSchConfig::shank_m}) {
@@ -661,6 +667,44 @@ void handoff_profiles() {
     require(stationary.sample(zero, 0.2).velocity.isZero(), "Zero displacement handoff moved");
 }
 
+void total_torque_handoff() {
+    JointCommand wbic, joints;
+    wbic.position.setConstant(-.508);
+    wbic.kp.setConstant(2.0);
+    wbic.kd.setConstant(.4);
+    wbic.torque.setConstant(-1.2);
+    joints.position.setConstant(-.819);
+    joints.kp.setConstant(32.0);
+    joints.kd.setConstant(.55);
+    for (bool returning : {false, true}) {
+        const auto& from = returning ? joints : wbic;
+        const auto& to = returning ? wbic : joints;
+        JointCommandHandoff handoff(from, to, .14, 1.0);
+        for (int i = 0; i <= 100; ++i) {
+            const double u = i / 100.0;
+            const double t = u * handoff.duration();
+            auto target = to;
+            if (returning) {
+                target.position.array() += .02 * t * t;
+                target.velocity.setConstant(.04 * t);
+                target.torque.array() += .1 * u;
+            }
+            const auto cmd = handoff.sample(target, t, HandoffTorque::total);
+            const auto original = handoff.sample(target, t);
+            require(cmd.position == original.position && cmd.velocity == original.velocity &&
+                    cmd.kp == original.kp && cmd.kd == original.kd, "Torque matching changed joint trajectory");
+            const JointVector q = JointVector::LinSpaced(-.85, -.75) + JointVector::Constant(.03 * u);
+            const JointVector dq = JointVector::LinSpaced(-.5, .5);
+            auto total = [&](const JointCommand& c) -> JointVector {
+                return c.torque + c.kp.cwiseProduct(c.position - q) + c.kd.cwiseProduct(c.velocity - dq);
+            };
+            const double s = u * u * (3.0 - 2.0 * u);
+            require(total(cmd).isApprox((1.0 - s) * total(from) + s * total(target), 1e-11),
+                    "Resulting torque deviated from blended controller outputs");
+        }
+    }
+}
+
 void controller_timeout_and_abort() {
     // No sockets or external consumers are needed to exercise the real controller deadline.
     setenv("LCM_LOCOMOTION_URL", "memq://", 1);
@@ -719,6 +763,7 @@ int main() {
         return_height_reference_and_invalid_state();
         faults_at_each_phase();
         handoff_profiles();
+        total_torque_handoff();
         controller_timeout_and_abort();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

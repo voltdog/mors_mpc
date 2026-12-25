@@ -161,7 +161,7 @@ void WBICThread::start_thread(std::function<void()> tick)
 
 JointVector12d WBICThread::actuator_torque(const JointVector12d& torque) const
 {
-    return torque.cwiseMin(tau_max_).cwiseMax(tau_min_) * robot_.gear_ratio / robot_.kt;
+    return limit_torque(torque) * robot_.gear_ratio / robot_.kt;
 }
 
 JointCommand WBICThread::step(const RobotData& body_state, const ServoStateData& servo_state,
@@ -250,10 +250,10 @@ JointCommand WBICThread::step(const RobotData& body_state, const ServoStateData&
         const bool support_phase =
             desired_command.phase_signal[i] == STANCE ||
             desired_command.phase_signal[i] == EARLY_CONTACT;
-        const double kp = support_phase ? config_.joint_kp_stance : config_.joint_kp_swing;
-        const double kd = support_phase ? config_.joint_kd_stance : config_.joint_kd_swing;
-        motor_kp.segment<3>(i * 3).setConstant(kp);
-        motor_kd.segment<3>(i * 3).setConstant(kd);
+        const auto& kp = support_phase ? config_.joint_kp_stance : config_.joint_kp_swing;
+        const auto& kd = support_phase ? config_.joint_kd_stance : config_.joint_kd_swing;
+        motor_kp.segment<3>(i * 3) = kp;
+        motor_kd.segment<3>(i * 3) = kd;
     }
 
     fr_result = wbic_.get_fr_result();

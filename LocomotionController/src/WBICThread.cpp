@@ -307,10 +307,10 @@ void WBICThread::callback()
                 const bool support_phase = 
                     desired_command.phase_signal[i] == STANCE ||
                     desired_command.phase_signal[i] == EARLY_CONTACT;
-                const double kp = support_phase ? config_.joint_kp_stance : config_.joint_kp_swing;
-                const double kd = support_phase ? config_.joint_kd_stance : config_.joint_kd_swing;
-                motor_kp.segment<3>(i * 3).setConstant(kp);
-                motor_kd.segment<3>(i * 3).setConstant(kd);
+                const auto& kp = support_phase ? config_.joint_kp_stance : config_.joint_kp_swing;
+                const auto& kd = support_phase ? config_.joint_kd_stance : config_.joint_kd_swing;
+                motor_kp.segment<3>(i * 3) = kp;
+                motor_kd.segment<3>(i * 3) = kd;
             }
 
             // clip torque and then convert to actuator values

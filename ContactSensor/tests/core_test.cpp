@@ -353,8 +353,16 @@ void TestContactDetectionUsesEachThresholdAndEquality() {
     const Thresholds thresholds{10.0F, 10.0F, 12.0F, -5.0F};
     const ContactStates expected{false, true, false, true};
 
-    CheckEqual(contact_sensor::DetectContacts(raw_data, thresholds), expected,
+    CheckEqual(contact_sensor::DetectContacts(raw_data, thresholds, thresholds, {}), expected,
                "per-leg threshold comparison failed");
+
+    const Thresholds on{6, 6, 6, 6}, off{4, 4, 3, 4};
+    auto contacts = contact_sensor::DetectContacts({6, 5, 7, 6}, on, off, {});
+    CheckEqual(contacts, ContactStates{true, false, true, true}, "contact activation");
+    contacts = contact_sensor::DetectContacts({5, 5, 4, -1}, on, off, contacts);
+    CheckEqual(contacts, ContactStates{true, false, true, false}, "contact hysteresis");
+    contacts = contact_sensor::DetectContacts({4, 5, 2, 5}, on, off, contacts);
+    CheckEqual(contacts, ContactStates{}, "contact release");
 }
 
 void TestRawDataScaling() {
@@ -391,6 +399,7 @@ contact_sensor:
     l1: -1.25
     r2: 0.5
     l2: 42.75
+  release_thresholds: {r1: -13, l1: -2, r2: 0, l2: 40}
 )"};
 
     const contact_sensor::Config config =
@@ -404,6 +413,8 @@ contact_sensor:
     CheckEqual(config.thresholds,
                Thresholds{-12.5F, -1.25F, 0.5F, 42.75F},
                "threshold ordering or values are wrong");
+    CheckEqual(config.release_thresholds, Thresholds{-13, -2, 0, 40},
+               "release threshold ordering or values are wrong");
 }
 
 void TestRejectInvalidConfigs() {
@@ -580,7 +591,7 @@ void TestAllReadinessMasks() {
                    "calibration readiness does not match channel mask");
         const auto output = contact_sensor::AbsoluteRawData(corrected);
         const auto contacts = contact_sensor::DetectContacts(
-            output, Thresholds{1, 1, 1, 1});
+            output, Thresholds{1, 1, 1, 1}, {}, {});
         for (unsigned i = 0; i < 4; ++i) {
             CheckEqual(output[i], readiness[i] ? 2.0F : -1.0F,
                        "measurement correction");
@@ -589,7 +600,7 @@ void TestAllReadinessMasks() {
     }
     CheckEqual(contact_sensor::DetectContacts(
                    ScaledRawData{-1, -1, -1, -1},
-                   Thresholds{-10, -10, -10, -10}),
+                   Thresholds{-10, -10, -10, -10}, Thresholds{-11, -11, -11, -11}, {}),
                ContactStates{},
                "invalid channel must remain false even with negative threshold");
 }

@@ -189,14 +189,14 @@ def check_near_ground_velocity(test):
         foot_vz = command.legs.l1_vel[2]
         body_vx = command.body.lin_vel[0]
 
-    def wait_for_velocity(expected, *, stopped=False):
+    def wait_for_velocity(expected):
         def matches():
             nonlocal next_command
             now = time.monotonic()
             if now >= next_command:
                 test.velocity(x=-0.2)
                 next_command = now + 0.05
-            return (phase == LATE_CONTACT and foot_vz is not None and (not stopped or body_vx == 0.0)
+            return (phase == LATE_CONTACT and foot_vz is not None
                     and math.isclose(foot_vz, expected, rel_tol=0.0, abs_tol=1e-9))
 
         test.wait_for(matches, f"L1 vertical velocity {expected} m/s in LATE_CONTACT")
@@ -214,17 +214,15 @@ def check_near_ground_velocity(test):
         test.bus.publish("GAIT_PARAMS", gait.encode())
         wait_for_velocity(velocity)
 
-    # Команда движения остаётся свежей. После тайм-аута корпус останавливается,
-    # но стопа продолжает поиск до ограничения глубины.
+    # При достижении предельной глубины останавливается только стопа.
     gait.dz_near_ground = -0.25
     test.bus.publish("GAIT_PARAMS", gait.encode())
     wait_for_velocity(-0.25)
     assert body_vx < 0.0
-    wait_for_velocity(-0.25, stopped=True)
     wait_for_velocity(0.0)
-    assert body_vx == 0.0
+    assert body_vx < 0.0
     test.robot_state.legs.contact_states[1] = True
-    test.wait_for(lambda: phase == STANCE and body_vx < 0.0, "resume after late contact")
+    test.wait_for(lambda: phase == STANCE and body_vx < 0.0, "touchdown after late contact")
     test.bus.unsubscribe(phase_subscription)
     test.bus.unsubscribe(wbc_subscription)
 
@@ -572,7 +570,7 @@ def exercise_stopping(test):
     assert not test.results, "STANDING was confirmed without four contacts"
     test.robot_state.legs.contact_states[0] = True
     test.remains_in(State.LOCOMOTION, 0.12)
-    body.lin_vel[0] = 0.2
+    body.lin_vel[0] = 0.8  # За 0.1 с средняя скорость в окне из 50 измерений превысит порог.
     test.remains_in(State.LOCOMOTION, 0.10)
     body.lin_vel[0] = 0.0
     test.remains_in(State.LOCOMOTION, 0.20)

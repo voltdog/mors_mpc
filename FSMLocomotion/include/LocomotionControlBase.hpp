@@ -32,7 +32,8 @@ public:
     virtual void set_data_input_mode(const u_int8_t& input_mode); 
 
     // Opt-in transition; committed atomically with the first command of this source.
-    virtual void begin_input_handoff(std::uint8_t mode, double duration_s, double max_joint_speed_rad_s);
+    virtual void begin_input_handoff(std::uint8_t mode, double duration_s, double max_joint_speed_rad_s,
+                                     HandoffTorque torque = HandoffTorque::feedforward);
     virtual bool joints_control_ready() const;
 
     // В зависимости от значения mode будут работать разные режимы:

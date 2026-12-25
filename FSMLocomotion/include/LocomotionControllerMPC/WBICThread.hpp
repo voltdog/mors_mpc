@@ -25,10 +25,11 @@ struct WBICThreadConfig
     double body_pos_task_kd = 1.0;
     double tip_pos_task_kp = 100.0;
     double tip_pos_task_kd = 5.0;
-    double joint_kp_stance = 0.0;
-    double joint_kd_stance = 0.0;
-    double joint_kp_swing = 0.0;
-    double joint_kd_swing = 0.0;
+    // Joint order: [ABAD, HIP, KNEE], shared by all legs.
+    Eigen::Vector3d joint_kp_stance = Eigen::Vector3d::Zero();
+    Eigen::Vector3d joint_kd_stance = Eigen::Vector3d::Zero();
+    Eigen::Vector3d joint_kp_swing = Eigen::Vector3d::Zero();
+    Eigen::Vector3d joint_kd_swing = Eigen::Vector3d::Zero();
     int realtime_priority = 75;
     int cpu_index = 3;
     int spin_guard_us = -1;
@@ -46,6 +47,9 @@ public:
     void stop_thread();
     JointCommand step(const RobotData& body, const ServoStateData& joints, const WbcDesiredCommand& desired);
     JointVector12d actuator_torque(const JointVector12d& torque) const;
+    JointVector12d limit_torque(const JointVector12d& torque) const {
+        return torque.cwiseMin(tau_max_).cwiseMax(tau_min_);
+    }
     const JointVector12d& forces() const { return fr_result; }
 
 private:

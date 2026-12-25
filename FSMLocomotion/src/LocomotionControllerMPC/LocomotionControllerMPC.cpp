@@ -70,7 +70,7 @@ struct RobotInput {
 } // namespace
 
 struct LocomotionControllerMPC::Impl {
-    struct HandoffConfig { double duration_s, max_speed; };
+    struct HandoffConfig { double duration_s, max_speed; HandoffTorque torque; };
     Impl(const std::filesystem::path& path, LCMExchanger& exchange)
         : exchange(exchange), config(path) {
         auto model = path / "../common/urdf/mors.urdf";
@@ -109,7 +109,9 @@ struct LocomotionControllerMPC::Impl {
                     handoff_started_at_s = now;
                 }
                 const double elapsed = now - handoff_started_at_s;
-                command = handoff->sample(target, elapsed);
+                if (handoff_config->torque == HandoffTorque::total)
+                    command.torque = wbic.limit_torque(target.torque);
+                command = handoff->sample(command, elapsed, handoff_config->torque);
                 if (!command.position.allFinite() || !command.velocity.allFinite() ||
                     !command.kp.allFinite() || !command.kd.allFinite() || !command.torque.allFinite() ||
                     command.velocity.cwiseAbs().maxCoeff() > handoff_config->max_speed * (1.0 + 1e-9)) {
@@ -232,7 +234,8 @@ void LocomotionControllerMPC::set_data_input_mode(const uint8_t& mode) {
     impl_->requested_handoff.reset();
 }
 
-void LocomotionControllerMPC::begin_input_handoff(std::uint8_t mode, double duration_s, double max_speed) {
+void LocomotionControllerMPC::begin_input_handoff(std::uint8_t mode, double duration_s, double max_speed,
+                                                  HandoffTorque torque) {
     if ((mode != robot_input && mode != joints_input) ||
         !std::isfinite(duration_s) || duration_s <= 0.0 ||
         !std::isfinite(max_speed) || max_speed <= 0.0) {
@@ -240,7 +243,7 @@ void LocomotionControllerMPC::begin_input_handoff(std::uint8_t mode, double dura
     }
     std::lock_guard lock(impl_->mutex);
     input_mode = mode;
-    impl_->requested_handoff = Impl::HandoffConfig{duration_s, max_speed};
+    impl_->requested_handoff = Impl::HandoffConfig{duration_s, max_speed, torque};
 }
 
 bool LocomotionControllerMPC::joints_control_ready() const {
@@ -267,6 +270,8 @@ bool LocomotionControllerMPC::accept_input(uint8_t mode) {
         c.handoff.reset();
         c.handoff_config = c.requested_handoff;
         c.handoff_from = c.last_command;
+        if (c.handoff_config && c.handoff_config->torque == HandoffTorque::total)
+            c.handoff_from.torque = c.wbic.limit_torque(c.last_command.torque);
         if (c.source == joints_input) {
             c.handoff_deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
                 std::chrono::duration<double>(c.config.handoff_s));
@@ -504,7 +509,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             std::lock_guard lock(c.mutex);
             if (!outputs_enabled() || generation != c.generation) continue;
             input.stop = c.active.stop;
-            g.scheduler.step(standing || input.stop, g.scheduled, g.phi);
+            g.scheduler.step(g.t, standing || input.stop, g.scheduled, g.phi);
         }
         const auto previous = g.phase;
         std::vector<double> vz(NUM_LEGS);
@@ -514,10 +519,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             vz[i] = (legs.*velocities[i]).z();
         }
         g.contacts.step(legs.contacts, g.phi, g.scheduled, vz, g.phase);
-        const bool contact_timeout = g.scheduler.guard_liftoff(
-            std::chrono::duration<double>(now.time_since_epoch()).count(), cfg.liftoff_timeout_s,
-            cfg.mpc_dt, cmd.active_legs, previous, g.phase, g.phi);
-        if (input.stop || contact_timeout) {
+        if (input.stop) {
             cmd.robot_cmd.lin_vel.setZero();
             cmd.robot_cmd.ang_vel.setZero();
         }
@@ -549,7 +551,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             ref(5) = input.standing_pose->body.pos.z();
         }
         if (recovery && input.standing_xy) ref.segment<2>(3) = *input.standing_xy;
-        if (recovery || input.hold || contact_timeout) ref.segment<6>(6).setZero();
+        if (recovery || input.hold) ref.segment<6>(6).setZero();
         if (standing && input.height) {
             if (input.height->world_xy_m) {
                 ref.segment<2>(3) = *input.height->world_xy_m;
@@ -589,7 +591,7 @@ void LocomotionControllerMPC::run(std::stop_token stop) {
             if (generation != c.generation || !outputs_enabled()) continue;
             c.mpc.set_gait_params(cmd.t_st, cmd.t_sw, cmd.gait_type, all_stance);
             c.mpc.set_observation_data(body, legs, mpc_ref, centroidal, true, standing || input.stop,
-                                       g.phase, g.scheduler.phase(), cmd.active_legs);
+                                       g.phase, g.scheduler.get_phi(), cmd.active_legs);
             grf = c.mpc.solution();
         }
         g.swing.set_gait_params(cmd.t_sw, cmd.t_st, cmd.stride_height, cmd.dz_near_ground);

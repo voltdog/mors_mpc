@@ -1,3 +1,4 @@
+#include "JointPdGainsYaml.hpp"
 #include "VisionConfig.hpp"
 #include <yaml-cpp/yaml.h>
 #include <cmath>
@@ -30,7 +31,6 @@ VisionConfig::VisionConfig(const std::filesystem::path& directory) {
     contact_velocity = gait["vz_contact_thresh"].as<double>(0.1);
     contact_debounce = gait["contact_debounce"].as<int>(3);
     transition_s = positive(gait, "delta_T_gt");
-    liftoff_timeout_s = gait["liftoff_timeout_s"] ? positive(gait, "liftoff_timeout_s") : 0.1;
     filter_hz = positive(reference, "c_freq");
     zero_velocity = reference["zero_vel_thresh"].as<double>();
     foot_radius = positive(reference, "foot_valid_radius");
@@ -101,10 +101,10 @@ VisionConfig::VisionConfig(const std::filesystem::path& directory) {
     wbic.body_pos_task_kd = wbc["body_pos_task_kd"].as<double>();
     wbic.tip_pos_task_kp = wbc["tip_pos_task_kp"].as<double>();
     wbic.tip_pos_task_kd = wbc["tip_pos_task_kd"].as<double>();
-    wbic.joint_kp_stance = wbc["joint_kp_stance"].as<double>();
-    wbic.joint_kd_stance = wbc["joint_kd_stance"].as<double>();
-    wbic.joint_kp_swing = wbc["joint_kp_swing"].as<double>();
-    wbic.joint_kd_swing = wbc["joint_kd_swing"].as<double>();
+    wbic.joint_kp_stance = mors::config::read_joint_pd_gains(wbc, "joint_kp_stance");
+    wbic.joint_kd_stance = mors::config::read_joint_pd_gains(wbc, "joint_kd_stance");
+    wbic.joint_kp_swing = mors::config::read_joint_pd_gains(wbc, "joint_kp_swing");
+    wbic.joint_kd_swing = mors::config::read_joint_pd_gains(wbc, "joint_kd_swing");
     wbic.realtime_priority = wbc["realtime_priority"].as<int>(wbic.realtime_priority);
     wbic.cpu_index = wbc["cpu_index"].as<int>(wbic.cpu_index);
     wbic.spin_guard_us = wbc["spin_guard_us"].as<int>(wbic.spin_guard_us);

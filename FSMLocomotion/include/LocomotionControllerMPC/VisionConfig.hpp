@@ -13,7 +13,7 @@ struct VisionConfig {
     RobotPhysicalParams robot{};
     WBICThreadConfig wbic;
     float kd_idle;
-    double touchdown_phase, contact_velocity, transition_s, liftoff_timeout_s;
+    double touchdown_phase, contact_velocity, transition_s;
     int contact_debounce;
     double filter_hz, zero_velocity, foot_radius;
     std::array<double, 4> interleave_x, interleave_y;

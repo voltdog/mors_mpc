@@ -102,7 +102,7 @@ Eigen::Vector3d FootStepPlanner::step(const Eigen::Vector3d& body_pos,
 
     // hip_location = p_hip;
     
-    k2 = 0.5 * (body_pos(Z) - avg_z_foothold_pos) / 9.81; // возможно надо вычислять, опираясь на текущие средние значения ног
+    k2 = 0.5 * (body_pos(Z) - avg_z_foothold_pos) / 9.81; 
 
     Eigen::Vector3d velocity_correction =
         k_raibert * Tst * dp_hip +

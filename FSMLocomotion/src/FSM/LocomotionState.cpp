@@ -11,7 +11,8 @@ namespace mors::fsm {
 
 LocomotionState::LocomotionState(RobotFSM& fsm, GaitStopConfig gait_stop,
                                  LocomotionAccelerationConfig acceleration)
-    : State(fsm, "LocomotionState"), gait_stop_(gait_stop), acceleration_(acceleration) {
+    : State(fsm, "LocomotionState"), gait_stop_(gait_stop), acceleration_(acceleration),
+      speed_average_(gait_stop.speed_window_samples), yaw_average_(gait_stop.speed_window_samples) {
     for (double value : {gait_stop.linear_mps, gait_stop.yaw_radps, gait_stop.hold_s,
                          gait_stop.linear_decel_mps2, gait_stop.yaw_decel_radps2}) {
         if (!std::isfinite(value) || value <= 0.0) {
@@ -32,6 +33,7 @@ void LocomotionState::on_enter() {
     last_command_.reset();
     last_update_s_ = monotonic_seconds();
     speed_average_.reset();
+    yaw_average_.reset();
     stop_requested_ = false;
 }
 
@@ -39,22 +41,21 @@ void LocomotionState::update_speed_average() {
     const auto& s = fsm.status;
     const double speed = std::hypot(s.vx, s.vy);
     const auto received = s.robot_state_received_at_s;
-    if (s.safety.telemetry_fault || !std::isfinite(s.yaw_rate)) {
+    if (s.safety.telemetry_fault || !std::isfinite(speed) || !std::isfinite(s.yaw_rate)) {
         speed_average_.reset(received);
+        yaw_average_.reset(received);
         stable_since_.reset();
         return;
     }
     speed_average_.update(speed, received);
+    yaw_average_.update(std::abs(s.yaw_rate), received);
     if (!speed_average_.value()) stable_since_.reset();
 }
 
 bool LocomotionState::velocity_is_low() const {
-    const auto& s = fsm.status;
-    const double speed = std::hypot(s.vx, s.vy);
-    const auto average = speed_average_.value();
-    return average && *average < gait_stop_.linear_mps
-        && std::isfinite(speed) && speed < gait_stop_.linear_mps
-        && std::isfinite(s.yaw_rate) && std::abs(s.yaw_rate) < gait_stop_.yaw_radps;
+    const auto speed = speed_average_.value();
+    const auto yaw = yaw_average_.value();
+    return speed && *speed < gait_stop_.linear_mps && yaw && *yaw < gait_stop_.yaw_radps;
 }
 
 std::optional<Event> LocomotionState::on_update(const LocomotionSetpoints& setpoints) {

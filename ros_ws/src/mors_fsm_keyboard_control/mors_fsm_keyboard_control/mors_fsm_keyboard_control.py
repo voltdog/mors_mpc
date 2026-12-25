@@ -22,23 +22,24 @@ BODY_Z_MIN = 0.1
 BODY_Z_MAX = 0.26
 KEYBOARD_BODY_Z = 0.210
 KEYBOARD_BODY_Z_STEP = 0.002
-KEYBOARD_STRIDE_HEIGHT = 0.06
+KEYBOARD_STRIDE_HEIGHT = 0.03
 KEYBOARD_STRIDE_HEIGHT_STEP = 0.005
-KEYBOARD_DZ_NEAR_GROUND = -0.40
+KEYBOARD_DZ_NEAR_GROUND = -0.25
 KEYBOARD_DZ_NEAR_GROUND_STEP = 0.01
-KEYBOARD_T_SW = 0.25
+KEYBOARD_T_SW = 0.23
 KEYBOARD_T_SW_STEP = 0.01
 KEYBOARD_T_SW_MIN = 0.01
 KEYBOARD_T_ST_MAX = 0.5
 KEYBOARD_T_ST_MIN = 0.2
 KEYBOARD_GAIT_TYPE = [0.0, 0.5, 0.5, 0.0]
-KEYBOARD_DEFAULT_SPEED = 0.3
+KEYBOARD_DEFAULT_SPEED = 0.1
 KEYBOARD_MIN_SPEED = 0.1
 KEYBOARD_MAX_SPEED = 0.9
 KEYBOARD_COMMAND_TIMEOUT = 0.4
 KEYBOARD_TOGGLE_DEBOUNCE = 0.3
 CMD_POSE_LPF_ALPHA = 0.2
 TIMER_PERIOD = 0.02
+YAW_RATE_GAIN = 1.5
 KINEMATICS_SCHEMES = (
     ModeCommand.KNEE_INSIDE, ModeCommand.KNEE_OUTSIDE,
     ModeCommand.KNEE_BACK, ModeCommand.KNEE_FRONT,
@@ -356,7 +357,7 @@ class MorsFsmKeyboardControl(Node):
                     self.directions[axis] = 0.0
             self.cmd_vel_msg.linear.x = self.directions['x'] * self.keyboard_speed
             self.cmd_vel_msg.linear.y = self.directions['y'] * self.keyboard_speed * 0.6
-            self.cmd_vel_msg.angular.z = self.directions['yaw'] * self.keyboard_speed * 2.0
+            self.cmd_vel_msg.angular.z = self.directions['yaw'] * self.keyboard_speed * YAW_RATE_GAIN
 
         self.filtered_body_z += CMD_POSE_LPF_ALPHA * (self.keyboard_body_z - self.filtered_body_z)
         self.cmd_pose_msg.linear.z = self.filtered_body_z
@@ -387,7 +388,7 @@ class MorsFsmKeyboardControl(Node):
             f'fault: {" ".join(fault.split())}',
             f'v_x max: {self.keyboard_speed:.1f} m/s',
             f'v_y max: {self.keyboard_speed * 0.6:.2f} m/s',
-            f'yaw rate max: {self.keyboard_speed * 2.0:.1f} rad/s',
+            f'yaw rate max: {self.keyboard_speed * YAW_RATE_GAIN:.1f} rad/s',
             f'robot height: {self.keyboard_body_z:.3f} m',
             f'stride height: {self.keyboard_stride_height:.3f} m',
             f'dz near ground: {self.keyboard_dz_near_ground:.2f} m/s',

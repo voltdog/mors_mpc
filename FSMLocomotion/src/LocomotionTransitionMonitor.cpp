@@ -15,7 +15,7 @@ bool valid_planar_estimate(const RobotData* estimate) {
 } // namespace
 
 LocomotionTransitionMonitor::LocomotionTransitionMonitor(LocomotionTransitionConfig config)
-    : config_(config) {
+    : config_(config), recovery_speed_average_(config.speed_window_samples) {
     const std::array values{
         config.command_timeout_s, config.start_linear_mps, config.start_yaw_radps,
         config.stop_linear_mps, config.stop_yaw_radps, config.stop_hold_s,
@@ -94,11 +94,11 @@ LocomotionMode LocomotionTransitionMonitor::recommend(StateID state, bool walkin
         const double position_m = (estimate->pos.head<2>() - *standing_xy_).norm();
         const double velocity_mps = estimate->lin_vel.head<2>().norm(); // Опорная скорость в мире равна нулю.
         if (recovering) {
-            // Среднее не должно скрывать новый толчок или отклонение от опорной позиции.
+            // При возврате к ходьбе дополнительно проверяем текущую скорость.
             const auto& exit = active ? config_.recovery_exit_walking : config_.recovery_exit_standing;
             const auto average = recovery_speed_average_.value();
             if (average && *average < exit.velocity_mps
-                && position_m < exit.position_m && velocity_mps < exit.velocity_mps) {
+                && position_m < exit.position_m && (!active || velocity_mps < exit.velocity_mps)) {
                 return active ? WALKING : STANDING;
             }
         } else if (position_m > config_.recovery_entry.position_m

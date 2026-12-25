@@ -1,10 +1,10 @@
 # timesteps in [sec]
 mors_logger_dt: 0.005
 
-wbic_controller_dt: 0.001
+wbic_controller_dt: 0.002
 state_estimator_dt: 0.002
 locomotion_controller: 0.002
 
-stance_controller_dt: 0.01
+stance_controller_dt: 0.02 #0.01
 
 fsm_dt: 0.01

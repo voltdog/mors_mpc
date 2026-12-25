@@ -76,14 +76,6 @@ float ParseFiniteFloat(const YAML::Node& value,
     return static_cast<float>(parsed_value);
 }
 
-float ParseThreshold(const YAML::Node& thresholds,
-                     const std::string& path,
-                     std::string_view name) {
-    const std::string key{name};
-    return ParseFiniteFloat(
-        thresholds[key], path, "thresholds." + key);
-}
-
 std::size_t ParseCalibrationSamples(const YAML::Node& root,
                                     const std::string& path) {
     const YAML::Node value = root["calibration_samples"];
@@ -161,9 +153,19 @@ Config LoadConfig(const std::string& path) {
         ThrowConfigError(path, "thresholds must be a map");
     }
 
+    const YAML::Node release = section["release_thresholds"];
+    if (release && !release.IsMap()) {
+        ThrowConfigError(path, "release_thresholds must be a map");
+    }
     for (std::size_t leg = 0; leg < kLegCount; ++leg) {
-        config.thresholds[leg] =
-            ParseThreshold(thresholds, path, kThresholdNames[leg]);
+        const std::string key{kThresholdNames[leg]};
+        config.thresholds[leg] = ParseFiniteFloat(thresholds[key], path, "thresholds." + key);
+        config.release_thresholds[leg] = release
+            ? ParseFiniteFloat(release[key], path, "release_thresholds." + key)
+            : config.thresholds[leg];
+        if (config.release_thresholds[leg] > config.thresholds[leg]) {
+            ThrowConfigError(path, "release_thresholds." + key + " must not exceed thresholds." + key);
+        }
     }
 
     return config;
@@ -223,11 +225,14 @@ std::optional<DecodedFrame> DecodeFrame(
 }
 
 ContactStates DetectContacts(const ScaledRawData& raw_data,
-                             const Thresholds& thresholds) noexcept {
+                             const Thresholds& thresholds,
+                             const Thresholds& release_thresholds,
+                             const ContactStates& previous) noexcept {
     ContactStates contacts{};
     for (std::size_t leg = 0; leg < kLegCount; ++leg) {
         contacts[leg] = raw_data[leg] != kInvalidMeasurement &&
-                        raw_data[leg] >= thresholds[leg];
+                        (raw_data[leg] >= thresholds[leg] ||
+                         (previous[leg] && raw_data[leg] > release_thresholds[leg]));
     }
     return contacts;
 }

@@ -7,7 +7,7 @@ ContactStateFSM::ContactStateFSM(double start_td_detecting,
                                  int contact_debounce,
                                  double vz_contact_thresh)
     : start_td_detecting(start_td_detecting),
-      contact_debounce_(contact_debounce),
+      contact_debounce_(std::max(1, contact_debounce)),
       vz_contact_thresh_(vz_contact_thresh),
       contact_count_(4, 0) {}
 
@@ -18,47 +18,37 @@ void ContactStateFSM::step(const std::vector<bool>& contact_flag,
                            const std::vector<double>& foot_vz, std::vector<int>& state)
 {
     for (int i = 0; i < 4; ++i) {
-        // "Подтверждённое" касание: наблюдатель силы сработал И стопа почти не движется по
-        // вертикали. Это отсекает ложные всплески оценки силы в фазе переноса, когда стопа
-        // ещё летит вниз (|vz| велик), а контакта с поверхностью фактически нет.
-        bool confirmed_contact = contact_flag[i] && (std::fabs(foot_vz[i]) < vz_contact_thresh_);
-        // cout << vz_contact_thresh_ << endl;
-
-        // Дебаунс: считаем подряд идущие подтверждённые касания; единичный шумовой выброс
-        // не успевает накопить счётчик и не приводит к ложному раннему контакту.
-        if (confirmed_contact)
+        // Считаем такты с контактом подряд. Скорость проверяем только при выходе из SWING.
+        if (contact_flag[i])
             contact_count_[i] = std::min(contact_count_[i] + 1, contact_debounce_);
         else
             contact_count_[i] = 0;
 
-        bool debounced_contact = confirmed_contact;// (contact_count_[i] >= contact_debounce_);
+        const bool debounced_contact = contact_count_[i] >= contact_debounce_;
 
         if (state[i] == SWING) {
-            // Ранний контакт латчим только по устойчивому подтверждённому касанию.
+            const bool confirmed_contact = debounced_contact && std::fabs(foot_vz[i]) < vz_contact_thresh_;
             if (des_leg_state[i] == SWING) {
-                if (debounced_contact && phi[i] > start_td_detecting) {
+                if (confirmed_contact && phi[i] > start_td_detecting) {
                     state[i] = EARLY_CONTACT;
                 }
             } else if (des_leg_state[i] == STANCE) {
-                // Scheduled touchdown тоже проходит через фильтр скорости, чтобы сырой
-                // всплеск GRF не переводил ногу в STANCE при большой |vz|. Отсев здесь
-                // безопасен: LATE_CONTACT выходит по сырому флагу, поэтому реальное касание
-                // подтвердится на следующем такте.
-                state[i] = debounced_contact ? STANCE : LATE_CONTACT;
+                state[i] = confirmed_contact ? STANCE : LATE_CONTACT;
             }
         } else if (state[i] == STANCE) {
             if (des_leg_state[i] == SWING) {
+                contact_count_[i] = 0;
                 state[i] = SWING;
             }
         } else if (state[i] == LATE_CONTACT) {
-            // Выход по СЫРОМУ флагу контакта, без фильтра по |vz|. В LATE_CONTACT нога уже
+            // Выход по устойчивому сигналу без фильтра по |vz|. В LATE_CONTACT нога уже
             // прошла плановый touchdown, и SwingTrajectoryGenerator продавливает её вниз со
             // скоростью dz_near_ground. Требование "стопа почти неподвижна" здесь образует
             // положительную обратную связь: пока нога не в STANCE, её продолжают опускать,
             // из-за чего |vz| только растёт и условие выхода не выполняется никогда.
             // На повороте это защёлкивается намертво (|omega x r| стопы > порога всё время),
             // нога уходит на 10 см под опору и корпус теряет устойчивость.
-            if (contact_flag[i]) {
+            if (debounced_contact) {
                 state[i] = STANCE;
             }
         } else if (state[i] == EARLY_CONTACT) {

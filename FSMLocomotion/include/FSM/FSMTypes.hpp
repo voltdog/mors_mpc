@@ -64,12 +64,15 @@ struct SafetyDiagnostics {
     bool estimator_ready = false;
 };
 
+inline constexpr int kDefaultSpeedWindowSamples = 50;
+
 struct GaitStopConfig {
     double linear_mps = 0.05;
     double yaw_radps = 0.10;
     double hold_s = 0.30;
     double linear_decel_mps2 = 0.5;
     double yaw_decel_radps2 = 1.0;
+    int speed_window_samples = kDefaultSpeedWindowSamples;
 };
 
 struct LocomotionAccelerationConfig {

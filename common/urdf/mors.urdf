@@ -67,6 +67,7 @@
     <inertial>
       <origin rpy="0 0 0" xyz="-0.00272 0.000875 0.000178"/>
       <mass value="3.748"/>
+      <!-- <mass value="3.4"/> -->
       <inertia ixx="0.012838176" ixy="-6.851e-06" ixz="0.000156493" iyy="0.056852389" iyz="-9.5392e-05" izz="0.064034355"/>
     </inertial>
   </link>
@@ -536,25 +537,29 @@
 
     <link name="front_sensor_module">
         <inertial>
-        <origin xyz="-0.0178 0 0.028" rpy="0 0 0"/>
-        <mass value="0.392"/>
-        <inertia ixx="0.000535444" ixy="0.000002528" ixz="0.000027823"
-               iyy="0.000553918" iyz="-0.000001954" izz="0.000329191"/>
+        <!-- <origin xyz="-0.0178 0 0.028" rpy="0 0 0"/> -->
+        <!-- <mass value="0.392"/> -->
+        <!-- <inertia ixx="0.000535444" ixy="0.000002528" ixz="0.000027823"
+               iyy="0.000553918" iyz="-0.000001954" izz="0.000329191"/> -->
+        <origin xyz="-0.0111 0 -0.0056" rpy="0 0 0"/>
+        <mass value="0.162"/>
+        <inertia ixx="0.000095" ixy="0.0" ixz="-0.000008"
+                 iyy="0.000052" iyz="0.0" izz="0.000107"/>
         </inertial>
 
         <visual>
-        <origin xyz="-0.0178 0 0.028" rpy="0 0 0"/>
-        <geometry>
-            <box size="0.08 0.09 0.08"/>
-        </geometry>
-        <material name="silver"/>
+            <origin xyz="-0.0178 0 0.028" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.08 0.09 0.08"/>
+            </geometry>
+            <material name="silver"/>
         </visual>
 
         <collision>
-        <origin xyz="-0.0178 0 0.028" rpy="0 0 0"/>
-        <geometry>
-            <box size="0.08 0.09 0.08"/>
-        </geometry>
+            <origin xyz="-0.0178 0 0.028" rpy="0 0 0"/>
+            <geometry>
+                <box size="0.08 0.09 0.08"/>
+            </geometry>
         </collision>
     </link>
 

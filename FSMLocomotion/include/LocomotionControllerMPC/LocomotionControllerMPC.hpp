@@ -16,7 +16,8 @@ public:
 
     void set_robot_state(const RobotStateSnapshot& state) override;
     void set_data_input_mode(const uint8_t& mode) override;
-    void begin_input_handoff(std::uint8_t mode, double duration_s, double max_joint_speed_rad_s) override;
+    void begin_input_handoff(std::uint8_t mode, double duration_s, double max_joint_speed_rad_s,
+                             HandoffTorque torque = HandoffTorque::feedforward) override;
     bool joints_control_ready() const override;
     void set_locomotion_mode(const uint8_t& mode) override;
     void set_robot_cmd(const RobotData& cmd) override;

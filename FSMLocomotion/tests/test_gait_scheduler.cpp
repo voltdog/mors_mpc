@@ -27,13 +27,10 @@ struct Gait {
         mpc.setMpcParams(0.01, 16);
     }
 
-    bool step(bool stop = false) {
-        const auto previous = state;
-        scheduler.step(stop, scheduled, phase);
+    void step(bool stop = false) {
+        scheduler.step(++tick * dt, stop, scheduled, phase);
         contacts.step(touch, phase, scheduled, vz, state);
-        const bool timeout = scheduler.guard_liftoff(++tick * dt, 0.1, 0.01, active, previous, state, phase);
-        mpc.getMpcTable(scheduler.phase(), stop, state, active, table);
-        return timeout;
+        mpc.getMpcTable(scheduler.get_phi(), stop, state, active, table);
     }
 
     void until_late() {
@@ -46,28 +43,24 @@ struct Gait {
 void check_trot() {
     Gait gait;
     gait.until_late();
-    const int touchdown = gait.tick;
-    while (gait.phase[R1] != 1.0 && gait.tick < 200) {
-        check(!gait.step(), "Timeout before liftoff");
-        check(gait.state[R1] == STANCE && gait.state[L2] == STANCE, "Early liftoff");
+    check(gait.table[L1] == SWING && gait.table[4 + L1] == STANCE,
+          "Late contact should override only the first MPC step");
+    while (gait.tick < 210) {
+        gait.step();
+        check(std::abs(gait.scheduler.get_phi() - gait.tick * gait.dt / 0.5) < 1e-10,
+              "Late contact delayed gait phase");
     }
-    check(std::abs((gait.tick - touchdown) * gait.dt - 0.05) <= gait.dt, "Lost stance overlap");
-    const double held = gait.scheduler.phase().phi;
-    for (int i = 1; i <= 100; ++i) {
-        const bool timeout = gait.step();
-        if (i < 50) check(!timeout, "Early timeout");
-        if (i > 50) check(timeout, "Timeout not latched");
-        check(gait.scheduler.phase().phi == held, "Phase drift while waiting");
-        for (int k = 0; k < 16; ++k)
-            for (int leg = 0; leg < 4; ++leg)
-                check(gait.table[4*k+leg] == (leg == L1 ? SWING : STANCE), "Wrong delayed MPC contact");
-    }
+    check(gait.state[L1] == LATE_CONTACT, "Missing persistent late contact");
+    check(gait.state[R1] == SWING && gait.state[L2] == SWING, "Late contact blocked trot");
+    check(gait.table[R1] == SWING && gait.table[L2] == SWING, "MPC blocked trot");
     gait.touch[L1] = true;
+    gait.vz[L1] = -0.25;
+    for (int i = 0; i < 2; ++i) {
+        gait.step();
+        check(gait.state[L1] == LATE_CONTACT, "Touchdown before debounce");
+    }
     gait.step();
-    check(gait.state[L1] == STANCE && gait.state[R1] == STANCE, "Missing load transfer");
-    for (int i = 0; i < 7; ++i) gait.step();
-    check(gait.state[R1] == SWING && gait.state[L2] == SWING, "Trot did not resume");
-    check(gait.phase[R1] < 0.05 && gait.table[R1] == SWING, "Skipped start of swing");
+    check(gait.state[L1] == STANCE, "Missing touchdown");
 }
 
 void check_other_contacts() {
@@ -85,27 +78,21 @@ void check_other_contacts() {
 
     Gait simultaneous(0.2);
     simultaneous.until_late();
-    check(simultaneous.state[R1] == STANCE, "Simultaneous touchdown and liftoff slipped through");
-    simultaneous.touch[L1] = true;
-    simultaneous.step();
-    for (int leg = 0; leg < 4; ++leg)
-        check(simultaneous.table[leg] == STANCE, "Lost contact during transfer");
+    check(simultaneous.state[R1] == SWING, "Simultaneous touchdown blocked liftoff");
 
     Gait pair;
     while (pair.tick < 160) pair.step();
-    pair.touch[L1] = true;
-    for (int i = 0; i < 60; ++i) pair.step();
-    check(pair.state[R2] == LATE_CONTACT && pair.state[R1] == STANCE, "Second late leg ignored");
-    pair.touch[R2] = true;
-    for (int i = 0; i < 20; ++i) check(!pair.step(true), "Stop kept timeout latched");
-    check(pair.state == std::vector<int>(4, STANCE), "Stop started a new swing");
+    check(pair.state[R2] == LATE_CONTACT && pair.state[L1] == LATE_CONTACT &&
+          pair.state[R1] == SWING, "Two late legs blocked gait");
+    pair.touch.assign(4, true);
+    for (int i = 0; i < 100; ++i) pair.step(true);
+    check(pair.state == std::vector<int>(4, STANCE), "Stop did not finish swing");
 }
 
 void check_overlapping_swings() {
-    // L1 приземляется в 0.25 с, R2 в 0.40 с. Отрыв R1 в 0.30 с задерживается.
     Gait gait(0.3, {0, 0.5, 0.2, 0});
     while (gait.tick < 175) gait.step();
-    check(gait.state[R1] == STANCE && gait.state[R2] == SWING, "Overlapping swing interrupted");
+    check(gait.state[R1] == SWING && gait.state[R2] == SWING, "Overlapping swing interrupted");
     check(std::abs(gait.phase[R2] - 0.75) < 0.02, "Swing stopped progressing");
     check(gait.table[R2] == SWING && gait.table[6*4+R2] == STANCE, "MPC lost pending touchdown");
     while (gait.tick < 210) gait.step();

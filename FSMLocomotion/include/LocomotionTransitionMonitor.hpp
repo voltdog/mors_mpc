@@ -13,6 +13,7 @@ struct LocomotionTransitionConfig {
     double stop_linear_mps = 0.025;
     double stop_yaw_radps = 0.05;
     double stop_hold_s = 0.30;
+    int speed_window_samples = kDefaultSpeedWindowSamples;
 
     struct RecoveryThresholds {
         double position_m;

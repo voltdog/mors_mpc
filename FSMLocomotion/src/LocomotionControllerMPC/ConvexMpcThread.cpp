@@ -99,7 +99,7 @@ void ConvexMPCThread::callback()
     Gait gait_snapshot;
     bool en_snapshot = false;
     bool standing_snapshot = true;
-    SimpleGaitScheduler::Phase phase_snapshot;
+    double phase_snapshot = 0.0;
 
     auto next_tick = now() + tick_period;
 
@@ -229,7 +229,7 @@ void ConvexMPCThread::set_gait_params(double t_st,
 void ConvexMPCThread::set_observation_data(const RobotData& robot_state, const LegData& leg_state, const VectorXd& x_ref,
                         const CentroidalObservation& centroidal, const bool& en, const bool& standing,
                         const std::vector<int>& phase_signal,
-                        const SimpleGaitScheduler::Phase& gait_phase, const vector<bool>& active_legs)
+                        double gait_phase, const vector<bool>& active_legs)
 {
     lock_guard<mutex> lock(data_mutex);
     // Весь прогноз, включая длительности фаз, относится к одному наблюдению.

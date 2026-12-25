@@ -61,6 +61,7 @@ struct Config {
     float raw_data_divisor{};
     std::size_t calibration_samples{};
     Thresholds thresholds{};
+    Thresholds release_thresholds{};
 };
 
 Config LoadConfig(const std::string& path);
@@ -72,7 +73,9 @@ std::optional<DecodedFrame> DecodeFrame(
     std::span<const std::uint8_t, kFrameSize> frame) noexcept;
 
 ContactStates DetectContacts(const ScaledRawData& raw_data,
-                             const Thresholds& thresholds) noexcept;
+                             const Thresholds& thresholds,
+                             const Thresholds& release_thresholds,
+                             const ContactStates& previous) noexcept;
 
 ScaledRawData ScaleRawData(const RawData& raw_data, float divisor) noexcept;
 
